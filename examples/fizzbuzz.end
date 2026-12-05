@@ -1,0 +1,15 @@
+# FizzBuzz —— 经典入门题
+
+for i from 1 to 15:
+    if i % 15 == 0:
+        say(i, "FizzBuzz")
+    elif i % 3 == 0:
+        say(i, "Fizz")
+    elif i % 5 == 0:
+        say(i, "Buzz")
+    else:
+        say(i)
+    end
+end
+
+# 上面演示了 if/elif/else 与 for 的 end 收尾

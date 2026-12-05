@@ -1,0 +1,402 @@
+# End 语言规范 v0.6
+
+> **理念：凡有开始，必有终结（Everything that begins must end）。**
+> End 语言中所有代码块都以 `end` 收尾——这也是语言名字的来源。
+> 显式的终结让代码块的边界一目了然，永不依赖缩进或花括号来猜测作用域。
+
+## v0.6 更新：function 关键字 + let 自引用
+
+- **`function` 关键字**声明函数，与 `to` 完全等价：
+  `function add(a, b): return a + b end`
+  表达式位置同样可用：匿名 `function(x): x * 2 end`（`fn` 的别名）、
+  命名 `let sq = function squared(n): return n ** 2 end`（定义并把函数作为值返回）。
+- **`let X = X` 自引用**：若该名字在任何作用域都不存在，`X` 先取 `nothing` 再参与求值，
+  即 `let X = X` 合法且得 `nothing`；若外层已有 `X`，则继承外层值（影子声明）。
+
+## v0.5 更新：print 全面接管输出 + 文件重定向
+
+- **print** 取代 say 成为主输出函数（say 保留为别名，行为完全一致）：
+  `print(值..., [sep = " "], [end = "\n"], [file = 文件])` —— 与 Python 一致的关键字参数
+- **`>>` 重定向**：`print 值 >> 文件`（无括号形式）或 `任意表达式 >> 文件`；
+  目标可以是路径字符串（自动追加）或 `file.open` 打开的文件句柄
+- **调用关键字参数**：所有函数（内置与自定义）都支持 `f(a, b = 2)` 按名传参；
+  位置参数必须写在关键字参数之前，重复的关键字参数报错
+- **file.open**：`file.open(path, mode)` 返回文件句柄（mode 仅 `r`/`w`/`a`），
+  句柄支持成员访问：`f.read()` `f.write(t)` `f.append(t)` `f.lines()` `f.close()`
+- 新类型 `file`（文件句柄）；`write/append/read/lines` 同时接受路径或句柄
+
+## v0.4 更新：错误处理 + 表达力升级
+
+- **try / catch / end**：捕获运行时错误与 `raise`；`catch e:` 把错误信息绑到 `e`（可省略变量名）
+- **raise**：`raise 表达式`，可抛任意值（字符串、map……），未捕获则程序终止
+- **字符串插值**：双引号字符串里 `{表达式}` 自动求值拼接；字面 `{` 用 `\{`；单引号字符串不插值
+- **lambda**：`fn(参数 = 默认值, ...): 表达式 end`，单表达式匿名函数，闭包捕获定义处变量
+- **默认参数**：`to f(a, b = 5):` 与 lambda 均支持；默认值在调用时求值，可引用前面的参数
+- **切片**：`xs[开始:结束]`（end 不含，支持负下标），list 和 string 可用
+- **成员访问**：`x.名字` 等价于 `x["名字"]`（模块、map 通用），如 `opencv.imread(...)`、`m.key`
+- **file 原生模块**：`Import <file.end>` 后可用 `read / write / append / exists / lines`
+
+## v0.3 更新：原生模块机制 + opencv 模块
+
+- **原生模块**：`Import <opencv.end>` 这类导入如果命中内置原生模块注册表，直接绑定
+  Python 实现（无需磁盘上真的存在 .end 文件）；模块同样支持 `as` 别名与缓存
+- **opencv 模块**（详见第 10 节）：封装 OpenCV；双模式——装了 `opencv-python` 用 cv2，
+  没装则自动降级为纯 Python 实现（内置 PNG 编解码 + 软件绘图，无 GUI）
+
+## v0.2 更新（吸收自用户语法草案）
+
+- 注释符：`~`（保留 `#` 同样有效），支持行内注释
+- 模块导入：`Import <XXX.end>`，模块成员用 `XXX["名字"]` 访问，重复导入走缓存
+- C 风格类型声明：`int val = 1`、`long long x = 2`、`unsigned int n = 3` 等；
+  类型字集合：`int long short float double char string bool boolean unsigned signed byte var auto`；
+  声明时只是**标注**，后续赋值类型可变（动态类型），未初始化时值为 `nothing`
+- 无括号打印：`print val`（`print(...)` 与 `say(...)` 等价，可多参数）
+- `...` 占位语句：无操作，用于草稿占位
+
+
+---
+
+## 1. 一分钟速览
+
+```text
+# 这是注释
+
+let name be "世界"          # 用 let ... be 声明变量
+let count = 42              # 也可以用 = 号
+
+to greet(who):              # 函数用 to 声明
+    say("你好，" + who)
+    return "done"
+end                         # 每个块都用 end 收尾
+
+if count > 10:
+    say("很多")
+elif count > 5:
+    say("还行")
+else:
+    say("很少")
+end
+
+while count > 0:
+    count = count - 1
+end
+
+for i from 1 to 10:         # 闭区间，i 取 1..10
+    say(i)
+end
+
+for item in [1, 2, 3]:      # 遍历
+    say(item)
+end
+```
+
+---
+
+## 2. 词法规则
+
+| 元素 | 规则 |
+|---|---|
+| 注释 | `~` 或 `#` 到行尾（v0.2 起两者等价） |
+| 标识符 | 字母 / `_` 开头，后接字母、数字、`_`；**支持中文标识符**（如 `let 结果 be 1`） |
+| 数字 | 整数 `42`、小数 `3.14` |
+| 字符串 | `"..."` 或 `'...'`，支持 `\n` `\t` `\r` `\"` `\'` `\\` |
+| 关键字 | `let be to end if elif else while for from in by return break continue forget true false nothing and or not` |
+| 运算符 | `+ - * / % ** == != < <= > >= = ( ) [ ] { } , : .` |
+| 换行 | 语句按行分隔；括号 `()` `[]` `{}` 内可以跨行书写 |
+
+---
+
+## 3. 值与类型
+
+| 类型 | 字面量示例 | 说明 |
+|---|---|---|
+| number | `1`、`3.5` | 整数与小数统一为 number；`/` 除法结果总是小数 |
+| string | `"hello"` | 不可变；`+` 拼接 |
+| boolean | `true` / `false` | |
+| nothing | `nothing` | 空值，类似 null / None |
+| list | `[1, "a", true]` | 有序，可混合类型；支持下标（负数从尾数起） |
+| map | `{name: "E", 1: "一"}` | 键可以是字符串或数字 |
+
+**真值判定**：`nothing`、`false`、`0`、`""`、空 list、空 map 为假，其余为真。
+
+**相等**：`==` / `!=` 对任意类型做深度比较；`< <= > >=` 只用于两个 number、两个 string 或两个 list。
+
+---
+
+## 4. 运算符优先级（从高到低）
+
+| 优先级 | 运算符 | 结合性 |
+|---|---|---|
+| 1 | `( )` `[ ]` 调用、取下标 | 左 |
+| 2 | `**` 幂 | 右 |
+| 3 | `-`（一元取负） | 右 |
+| 4 | `*` `/` `%` | 左 |
+| 5 | `+` `-` | 左 |
+| 6 | `== != < <= > >=` | 左 |
+| 7 | `not` | 右 |
+| 8 | `and` | 左（短路） |
+| 9 | `or` | 左（短路） |
+
+`and` / `or` 返回操作数本身的值（短路求值）：`false or "默认"` 得 `"默认"`。
+
+---
+
+## 5. 语句
+
+### 5.1 变量
+```text
+let x be 表达式
+let x = 表达式
+int x = 表达式           # C 风格类型声明（类型字见第 2 节）
+long long y = 表达式     # 多字类型同样支持
+unsigned int n = 表达式
+int z                    # 未初始化，值为 nothing
+x = 表达式               # 赋值（x 必须已声明；类型可变）
+x[0] = 表达式            # 下标赋值
+forget x                 # 删除变量
+let X = X                # 自引用：X 不存在时得 nothing；外层存在时继承外层值
+```
+作用域：块级作用域。`let` / 类型声明在当前块内定义；函数闭包可以读外层变量（与函数定义处绑定）。
+
+### 5.2 模块（v0.2 起）
+```text
+Import <XXX.end>         # 导入同目录（或相对路径）的模块
+Import <opencv.end>      # 命中内置原生模块时直接绑定（文件可不存在）
+Import <XXX.end> as 别名  # 用别名绑定，代替文件名
+XXX["函数名"](参数)       # 访问模块的顶层函数/变量
+XXX["变量名"]
+```
+重复导入同一文件只执行一次（模块缓存）；模块内部自己的 Import 也支持。
+常用套路：`let imread be opencv["imread"]` 把模块函数绑成短名。
+
+### 5.3 打印与重定向（v0.5）
+```text
+print(值, 值, ...)              # 空格分隔，换行结尾
+print("a", "b", sep = "-")      # 自定义分隔符
+print("不换行", end = "")        # 自定义结尾符
+print("日志", file = f)          # 写入文件句柄（file.open 打开，须 w/a 模式）
+print("日志", file = "a.txt")   # 字符串路径 = 追加模式
+
+print 值 >> 路径或句柄           # >> 重定向（无括号形式）
+任意表达式 >> 路径或句柄          # 例如 print("x") >> f 也成立
+
+say(...)                        # print 的别名，保留兼容
+```
+
+### 5.4 条件
+```text
+if 条件:
+    ...
+elif 条件:
+    ...
+else:
+    ...
+end
+```
+
+### 5.5 循环
+```text
+while 条件:
+    ...
+end
+
+for i from 1 to 10 by 2:    # from...to 为闭区间；by 步长可选
+    ...
+end
+
+for item in 集合:           # 遍历 list/string 的元素、map 的键
+    ...
+end
+
+break        # 跳出循环
+continue     # 跳过本轮
+```
+
+### 5.6 函数
+```text
+to 函数名(参数1, 参数2):
+    ...
+    return 表达式        # 无 return 则返回 nothing
+end
+
+function 函数名(参数):    # function 与 to 完全等价（v0.6）
+    ...
+end
+```
+参数支持默认值与按名传参：`to greet(name, greeting = "Hello")` → `greet("End", greeting = "Hi")`。
+
+表达式位置的匿名 / 命名函数：
+```text
+let double be fn(x): x * 2 end               # fn lambda
+let double be function(x): x * 2 end         # function 匿名（fn 别名）
+let sq = function squared(n):                # function 命名：定义并把函数作为值返回
+    return n ** 2
+end
+```
+函数是一等公民，可赋值给变量、作为参数传递：
+```text
+let g be greet
+g("End")
+```
+
+---
+
+## 6. 内置函数
+
+| 函数 | 说明 |
+|---|---|
+| `say(值...)` | 打印，多个参数用空格分隔 |
+| `ask(提示)` | 读一行输入 |
+| `length(v)` | string / list / map 的长度 |
+| `type(v)` | 返回类型名字符串 |
+| `text(v)` | 转字符串；`number(v)` 转数字（失败返回 nothing） |
+| `push(list, v)` / `pop(list)` | 尾部添加 / 弹出 |
+| `keys(map)` / `values(map)` / `has(map, k)` / `remove(map, k)` | map 操作 |
+| `abs floor ceil round min max` | 数学 |
+| `range(n)` | 生成 `[0..n-1]`；`range(a, b)` 生成 `[a..b-1]` |
+| `random(n)` | 0..n-1 随机整数；`random(a, b)` 含两端 |
+| `join(list, sep)` / `split(s, sep)` | 字符串与列表互转 |
+| `upper(s)` / `lower(s)` | 大小写 |
+
+---
+
+## 7. 语法（EBNF）
+
+```ebnf
+program     = { statement | NEWLINE } ;
+statement   = let_stmt | if_stmt | while_stmt | for_stmt
+            | func_stmt | return_stmt | break_stmt | continue_stmt
+            | forget_stmt | assign_or_expr ;
+
+let_stmt    = "let" NAME ( "be" | "=" ) expr ;
+forget_stmt = "forget" NAME ;
+return_stmt = "return" [ expr ] ;
+
+if_stmt     = "if" expr ":" block { "elif" expr ":" block } [ "else" ":" block ] "end" ;
+while_stmt  = "while" expr ":" block "end" ;
+for_stmt    = "for" NAME "in" expr ":" block "end"
+            | "for" NAME "from" expr "to" expr [ "by" expr ] ":" block "end" ;
+func_stmt   = "to" NAME "(" [ NAME { "," NAME } ] ")" ":" block "end" ;
+block       = { statement | NEWLINE } ;
+
+assign_or_expr = expr ( "=" expr | ε ) ;   # 仅当 expr 是名字或下标时可接 =
+
+expr        = or_expr ;
+or_expr     = and_expr { "or" and_expr } ;
+and_expr    = not_expr { "and" not_expr } ;
+not_expr    = "not" not_expr | comparison ;
+comparison  = arith { ( "==" | "!=" | "<" | "<=" | ">" | ">=" ) arith } ;
+arith       = term { ( "+" | "-" ) term } ;
+term        = unary { ( "*" | "/" | "%" ) unary } ;
+unary       = "-" unary | power ;
+power       = postfix [ "**" unary ] ;
+postfix     = atom { "(" [ expr { "," expr } ] ")" | "[" expr "]" } ;
+atom        = NUM | STRING | NAME | "true" | "false" | "nothing"
+            | "(" expr ")" | list_lit | map_lit ;
+list_lit    = "[" [ expr { "," expr } ] "]" ;
+map_lit     = "{" [ pair { "," pair } ] "}" ;
+pair        = ( STRING | NUM | NAME ) ":" expr ;
+```
+
+---
+
+## 8. 错误处理
+
+所有编译期 / 运行期错误都带行号，格式：`第 N 行：原因`。未指明行号时为全局错误（如"意外结束：代码块没有用 end 收尾"）。
+
+### 5.7 错误处理（v0.4）
+```text
+try:
+    ...
+catch e:                  # e 绑定错误信息字符串（变量名可省略）
+    ...
+end
+
+raise 表达式              # 抛出任意值；未捕获则程序以错误终止
+```
+try 能捕获：运行时错误（除零、类型错误、下标越界等）与 raise 抛出的值。
+不能捕获：break / continue / return（它们不是错误）。
+
+### 5.8 lambda 与默认参数（v0.4）
+```text
+fn(x): x * 2 end                          # 单表达式匿名函数
+to greet(name, greeting = "Hello"): ... end
+let f be fn(x, y = 1): x + y end
+f(3, 4)                                   # 直接调用也可以
+```
+默认参数按调用时求值，可引用同一参数列表中前面的参数。
+
+### 5.9 切片与成员访问（v0.4）
+```text
+xs[1:3]        # 下标 1、2（不含 3）；xs[:2]、xs[3:]、xs[-2:] 均可
+"abcdef"[1:4]  # 字符串切片 "bcd"
+m.key          # 等价于 m["key"]；模块成员同样适用：opencv.imread(...)
+```
+
+---
+
+## 10. opencv 原生模块（v0.3）
+
+`Import <opencv.end>` 后通过 `opencv["名字"]` 访问。图像对象不透明，只能在本模块函数间传递；
+颜色一律是 `[B, G, R]` 列表（0~255）。坐标系原点在左上角，x 向右、y 向下。
+
+**双模式**：已安装 `opencv-python` → 调用 cv2（完整功能 + GUI）；未安装 → 纯 Python 降级
+（PNG 编解码内置于解释器、软件绘图；无 GUI，色彩转换仅 4 种）。`opencv["mode"]` 可查询当前模式。
+
+| 成员 | 说明 |
+|---|---|
+| `mode` | 当前模式字符串 |
+| `imread(path)` | 读图（fallback 仅 PNG）；失败返回 nothing |
+| `imwrite(path, img)` | 写图，返回 true/false |
+| `imshow(title, img)` / `waitkey(delay)` / `destroy_all_windows()` | GUI 三件套（仅 cv2 模式） |
+| `show(img, title, delay)` | imshow + waitkey + destroy 一把梭（仅 cv2 模式） |
+| `new_image(w, h, color)` | 新建纯色画布 |
+| `size(img)` | 返回 `[宽, 高]` |
+| `resize(img, w, h)` | 缩放（fallback 最近邻） |
+| `flip(img, code)` | `FLIP_V`(0) 上下 / `FLIP_H`(1) 镜像 / `FLIP_BOTH`(-1) |
+| `rotate(img, degrees)` | 90 / 180 / 270 |
+| `cvtcolor(img, code)` | 色彩转换（fallback 支持 BGR2GRAY / GRAY2BGR / BGR2RGB / RGB2BGR） |
+| `blur(img, k)` | 均值模糊，k 为方形核大小 |
+| `rectangle(img, x1, y1, x2, y2, color, thickness)` | 矩形；thickness = `FILLED`(-1) 为实心 |
+| `circle(img, cx, cy, r, color, thickness)` | 圆 |
+| `line(img, x1, y1, x2, y2, color, thickness)` | 直线 |
+| `put_text(img, text, x, y, color, scale, thickness)` | 画文字（fallback 位图字体仅支持 A-Z 0-9 和 `! . , : - + / ?`，显示为大写） |
+| 常量 | `COLOR_BGR2GRAY COLOR_GRAY2BGR COLOR_BGR2RGB COLOR_RGB2BGR COLOR_BGR2HSV COLOR_HSV2BGR FLIP_V FLIP_H FLIP_BOTH ROTATE_90 ROTATE_180 ROTATE_270 FILLED` |
+
+绘图函数（rectangle/circle/line/put_text）原地修改图像并返回该图像。
+
+---
+
+## 11. file 原生模块（v0.4，v0.5 扩展）
+
+`Import <file.end>` 后通过 `f.read(...)`（或 `f["read"](...)`、`f.read(...)`）访问，文本一律 UTF-8：
+
+| 函数 | 说明 |
+|---|---|
+| `open(path, mode = "r")` | 返回文件句柄（mode 仅 `r` / `w` / `a`） |
+| `close(句柄)` | 关闭句柄 |
+| `read(path或句柄)` | 读整个文件为字符串（句柄须 r 模式） |
+| `write(path或句柄, text)` | 路径 = 覆盖写；句柄 = 在当前位置写（text 必须 string） |
+| `append(path或句柄, text)` | 末尾追加（不自动加换行） |
+| `exists(path)` | 文件是否存在 |
+| `lines(path或句柄)` | 按行拆分为 list（不含换行符） |
+
+句柄支持成员访问：`let f be file.open("log", "w")` 后可用 `f.write(...)`、`f.close()`。
+配合 print：`print("日志", file = f)` 或 `print "日志" >> f`。
+
+---
+
+## 12. 留白（等待补充的方向）
+
+规范刻意留白的部分，等需求来了再定（v0.4 已实现：字符串插值、try/catch、lambda、
+默认参数、切片、文件读写模块）：
+
+- **结构体 / 对象**：比 map 更结构化的自定义类型
+- **switch / match** 分支
+- **带步长的切片**、切片赋值
+- **关键字参数**
+- **import 命名空间控制**：如 `Import <x.end> only [a, b]`
+- **迭代器 / 生成器**、map / filter 高阶内置
+- **整数除法运算符**（如 `//`）
+
+扩展时建议：改 `end.py` 中的三处——词法（`tokenize`）、语法（`Parser`）、执行（`Interpreter`），并在本文件补规范。原生模块往 `NATIVE_MODULES` 注册表里加加载函数即可。

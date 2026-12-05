@@ -1,0 +1,28 @@
+# 函数与递归：斐波那契数列
+
+to fib(n):
+    if n < 2:
+        return n
+    end
+    return fib(n - 1) + fib(n - 2)
+end
+
+for i from 1 to 10:
+    say("fib(" + text(i) + ") =", fib(i))
+end
+
+# 记忆化版本（用 map 缓存）
+let cache be {}
+to fib_fast(n):
+    if n < 2:
+        return n
+    end
+    if has(cache, n):
+        return cache[n]
+    end
+    let result be fib_fast(n - 1) + fib_fast(n - 2)
+    cache[n] = result
+    return result
+end
+
+say("fib_fast(30) =", fib_fast(30))

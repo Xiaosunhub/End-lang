@@ -1,0 +1,25 @@
+# 猜数字游戏 —— while 循环 + 交互输入
+# 运行：python end.py examples/guess.end
+
+let secret be random(1, 100)
+let tries be 0
+let won be false
+
+say("我心里想了一个 1 到 100 的数字，猜猜看！")
+
+while not won:
+    let guess be number(ask("你的猜测："))
+    if guess == nothing:
+        say("请输入一个数字")
+        continue
+    end
+    tries = tries + 1
+    if guess < secret:
+        say("太小了")
+    elif guess > secret:
+        say("太大了")
+    else:
+        say("猜对了！答案就是", secret, "，用了", tries, "次")
+        won = true
+    end
+end

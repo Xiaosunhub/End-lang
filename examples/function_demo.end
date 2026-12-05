@@ -1,0 +1,58 @@
+~ v0.6：function 关键字 + let 自引用
+
+~ 1. function 语句形式（与 to 等价，多行块体）
+function add(a, b):
+    return a + b
+end
+print("add(2, 3) =", add(2, 3))
+
+~ 2. function 匿名形式（fn 别名，单表达式体）
+let double be function(x): x * 2 end
+print("double(7) =", double(7))
+
+~ 3. function 命名函数表达式
+let sq = function squared(n): return n ** 2 end
+print("sq(9) =", sq(9))
+print("squared(5) =", squared(5))
+
+~ 4. function 支持默认参数
+function greet(name, greeting = "Hello"):
+    return greeting + ", " + name + "!"
+end
+print(greet("End"))
+print(greet("World", greeting = "Hi"))
+
+~ 5. let 自引用：变量不存在时取 nothing
+let X = X
+print("X =", X)
+
+~ 6. let 自引用：外层存在时继承外层值（影子声明）
+let n = 10
+to outer_read():
+    return n
+end
+if true:
+    let n = n
+    print("块内 n =", n)
+end
+print("块外 n =", n)
+
+~ 7. function 递归（命名后可在体内调用自己）
+function fact(n):
+    if n <= 1:
+        return 1
+    end
+    return n * fact(n - 1)
+end
+print("fact(6) =", fact(6))
+
+~ 8. function 作为回调（配合闭包计数）
+to transform(xs, f):
+    let out = []
+    for v in xs:
+        push(out, f(v))
+    end
+    return out
+end
+let nums be transform([1, 2, 3], function(v): v + 100 end)
+print("transform 后 =", nums)

@@ -1,0 +1,15 @@
+~这是注释
+Import <XXX.end> ~导入文件（.end模块）
+
+int val = 1
+val = "This is a string val"
+val = 'c'
+val = 1.21
+...
+~变量与赋值，内置类型：int/long/long long/float/double/char/string/short/unsigned XXX
+
+print val ~打印
+
+~下面演示导入模块的使用
+print XXX["version"] ~模块的顶层变量
+say(XXX["hello"]()) ~调用模块里的函数

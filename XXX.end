@@ -1,0 +1,7 @@
+~ XXX.end —— 被导入的模块示例
+
+let version be 0.2
+
+to hello():
+    return "Hello from XXX module!"
+end

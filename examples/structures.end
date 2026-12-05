@@ -1,0 +1,33 @@
+# 数据结构：list 与 map
+
+let fruits be ["苹果", "香蕉", "橘子"]
+push(fruits, "葡萄")
+say("一共", length(fruits), "种水果：", fruits)
+say("第一种是", fruits[0])
+say("最后一种是", fruits[-1])
+
+# 遍历列表
+for f in fruits:
+    say("- " + f)
+end
+
+# map（映射）
+let user be {name: "小E", age: 1, lang: "End"}
+say(user["name"], "今年", user["age"], "岁")
+user["age"] = user["age"] + 1
+say("过完生日：", user["age"])
+
+for key in keys(user):
+    say(key, "=>", user[key])
+end
+
+# 字符串操作
+let sentence be join(["End", "is", "fun"], " ")
+say(sentence)
+say(split(sentence, " "))
+say(upper("endless"))
+
+# forget：让变量终结
+let temp be "用完就删"
+forget temp
+say("temp 已被终结")

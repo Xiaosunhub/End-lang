@@ -1,0 +1,54 @@
+~ opencv_demo.end —— opencv 原生模块演示
+~ 运行：python end.py examples/opencv_demo.end
+
+Import <opencv.end>
+
+say("模块模式：", opencv["mode"])
+
+~ 把模块函数绑成短名，之后就能直接调用了
+let imread be opencv["imread"]
+let imwrite be opencv["imwrite"]
+let size be opencv["size"]
+let new_image be opencv["new_image"]
+let rectangle be opencv["rectangle"]
+let circle be opencv["circle"]
+let line be opencv["line"]
+let put_text be opencv["put_text"]
+let resize be opencv["resize"]
+let flip be opencv["flip"]
+let rotate be opencv["rotate"]
+let blur be opencv["blur"]
+let cvtcolor be opencv["cvtcolor"]
+
+~ 常量也绑成短名
+let COLOR_BGR2GRAY be opencv["COLOR_BGR2GRAY"]
+let FLIP_H be opencv["FLIP_H"]
+let ROTATE_90 be opencv["ROTATE_90"]
+
+~ 新建 400x300 画布，深灰色（颜色是 [B, G, R]）
+let img be new_image(400, 300, [40, 40, 40])
+
+rectangle(img, 40, 40, 360, 260, [0, 200, 255], 2)
+circle(img, 200, 150, 80, [0, 0, 255], 3)
+line(img, 40, 40, 360, 260, [180, 105, 255], 2)
+put_text(img, "Hello End x OpenCV", 80, 280, [255, 255, 255], 1, 2)
+
+imwrite("demo.png", img)
+say("已保存 demo.png，尺寸 ", size(img))
+
+~ 读回来，转灰度、缩放、翻转、旋转
+let loaded be imread("demo.png")
+say("读回尺寸：", size(loaded))
+
+imwrite("demo_gray.png", cvtcolor(loaded, COLOR_BGR2GRAY))
+imwrite("demo_small.png", resize(loaded, 200, 150))
+imwrite("demo_flip.png", flip(loaded, FLIP_H))
+imwrite("demo_rot.png", rotate(loaded, ROTATE_90))
+say("变换图已保存：demo_gray / demo_small / demo_flip / demo_rot")
+
+~ 模糊一点再存一份
+imwrite("demo_blur.png", blur(loaded, 9))
+say("全部完成")
+
+~ 想弹窗看图的话（需要安装 opencv-python）：
+~ show(img, "End x OpenCV")
