@@ -1,0 +1,10 @@
+# 运行产物
+log.txt
+note.txt
+*.pyc
+__pycache__/
+
+# 编辑器 / 系统杂项
+.workbuddy/
+Thumbs.db
+Desktop.ini
