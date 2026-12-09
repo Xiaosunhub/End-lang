@@ -1,19 +1,19 @@
 # End 语言第一个程序：hello.end
 
-say("Hello, End!")
-say("凡有开始，必有终结。")
+print("Hello, End!")
+print("凡有开始，必有终结。")
 
 let name be "世界"
-say("你好，" + name)
+print("你好，" + name)
 
 # 数字与运算
 let a be 7
 let b be 2
-say(a + b)          # 9
-say(a / b)          # 3.5
-say(a ** b)         # 49
+print(a + b)          # 9
+print(a / b)          # 3.5
+print(a ** b)         # 49
 
 # 布尔与逻辑
 let ok be a > b and not false
-say(ok)             # true
-say(ok or false)    # true
+print(ok)             # true
+print(ok or false)    # true

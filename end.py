@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-End 语言解释器 v0.6
+End 语言解释器 v0.7
 ====================
 
 理念：凡有开始，必有终结（Everything that begins must end）。
@@ -41,7 +41,7 @@ KEYWORDS = {
     "let", "be", "to", "function", "end", "if", "elif", "else", "while", "for",
     "from", "in", "by", "return", "break", "continue", "forget",
     "true", "false", "nothing", "and", "or", "not",
-    "fn", "try", "catch", "raise",
+    "fn", "try", "catch", "raise", "switch", "case", "match", "struct",
 }
 
 TWO_CHAR_OPS = {"**", "==", "!=", "<=", ">=", ">>"}
@@ -336,6 +336,12 @@ class Parser:
                 if self.at("NEWLINE") or self.at("EOF"):
                     return ("raise", ("str", "error"), t[2])
                 return ("raise", self.parse_expr(), t[2])
+            if kw == "switch":
+                return self.parse_switch()
+            if kw == "match":
+                return self.parse_match()
+            if kw == "struct":
+                return self.parse_struct()
             if kw == "try":
                 self.next()
                 self.expect("OP", ":", what=":")
@@ -362,6 +368,80 @@ class Parser:
                 return ("idx_assign", expr[1], expr[2], self.parse_expr(), line)
             raise EndError("不能对表达式赋值", line)
         return ("expr", expr)
+
+    def parse_switch(self):
+        """switch 表达式: case 值1, 值2: ... else: ... end"""
+        line = self.next()[2]
+        subject = self.parse_expr()
+        self.expect("OP", ":", what=":")
+        cases = []
+        while True:
+            self.skip_newlines()
+            if not self.at("KW", "case"):
+                break
+            self.next()
+            values = [self.parse_expr()]
+            while self.accept("OP", ","):
+                values.append(self.parse_expr())
+            self.expect("OP", ":", what=":")
+            cases.append((values, self.parse_block({"case", "else", "end"})))
+        self.skip_newlines()
+        else_block = None
+        if self.accept("KW", "else"):
+            self.expect("OP", ":", what=":")
+            else_block = self.parse_block({"end"})
+            self.skip_newlines()
+        self.expect("KW", "end")
+        return ("switch", subject, cases, else_block, line)
+
+    def parse_match(self):
+        """match: case 条件: ... else: ... end（条件为真即命中）"""
+        line = self.next()[2]
+        self.expect("OP", ":", what=":")
+        cases = []
+        while True:
+            self.skip_newlines()
+            if not self.at("KW", "case"):
+                break
+            self.next()
+            cond = self.parse_expr()
+            self.expect("OP", ":", what=":")
+            cases.append((cond, self.parse_block({"case", "else", "end"})))
+        self.skip_newlines()
+        else_block = None
+        if self.accept("KW", "else"):
+            self.expect("OP", ":", what=":")
+            else_block = self.parse_block({"end"})
+            self.skip_newlines()
+        self.expect("KW", "end")
+        return ("match", cases, else_block, line)
+
+    def parse_struct(self):
+        """struct 名字: 字段 = 默认值 / to 方法(): ... end ... end"""
+        line = self.next()[2]
+        name = self.expect("NAME", what="结构体名")[1]
+        self.expect("OP", ":", what=":")
+        fields, methods = [], {}
+        while True:
+            self.skip_newlines()
+            if self.at("KW", "end"):
+                self.next()
+                break
+            t = self.peek()
+            if t[0] == "EOF":
+                raise EndError("结构体 %s 没有用 end 收尾" % name, line)
+            if t[0] == "KW" and t[1] in ("to", "function"):
+                st = self.parse_func()
+                methods[st[1]] = (st[2], st[3])
+                continue
+            if t[0] == "NAME":
+                fname = self.next()[1]
+                if not self.accept("OP", "="):
+                    raise EndError("结构体字段应写成 字段名 = 默认值", self.peek()[2])
+                fields.append((fname, self.parse_expr()))
+                continue
+            raise EndError("结构体里只能写字段（x = 0）或方法（to f(): ... end）", t[2])
+        return ("structdef", name, fields, methods, line)
 
     def parse_let(self):
         line = self.next()[2]  # let
@@ -435,10 +515,17 @@ class Parser:
         return ("func", name, params, block, line)
 
     def _parse_params(self):
-        """参数列表：name 或 name = 默认值表达式，返回 [(名字, 默认值AST|None)...]"""
+        """参数列表：name / name = 默认值 / **name（收集剩余关键字参数为 map）。
+        返回 [(名字, 默认值AST|None)...]，**参数的名字以 ** 开头，必须放最后。"""
         params = []
         if not self.at("OP", ")"):
             while True:
+                if self.accept("OP", "**"):
+                    pname = self.expect("NAME", what="参数名")[1]
+                    params.append(("**" + pname, None))
+                    if not self.at("OP", ")"):
+                        raise EndError("**%s 必须是最后一个参数" % pname, self.peek()[2])
+                    break
                 pname = self.expect("NAME", what="参数名")[1]
                 default = None
                 if self.accept("OP", "="):
@@ -510,8 +597,11 @@ class Parser:
                 kwargs = []   # [(名字, 值AST)...]
                 if not self.at("OP", ")"):
                     while True:
+                        # **map —— 展开为关键字参数（key None 作标记）
+                        if self.accept("OP", "**"):
+                            kwargs.append((None, self.parse_expr()))
                         # 关键字参数：name = 值（"end" 是关键字，也允许作参数名）
-                        if (self.at("NAME") or self.at("KW", "end")) and \
+                        elif (self.at("NAME") or self.at("KW", "end")) and \
                            self.peek(1)[0] == "OP" and self.peek(1)[1] == "=":
                             kname = self.next()[1]
                             self.next()  # =
@@ -676,6 +766,29 @@ class Function:
         self.name, self.params, self.block, self.env = name, params, block, env
 
 
+class StructType:
+    """结构体类型：可调用为构造函数，实例是 StructInstance。"""
+    __slots__ = ("name", "fields", "methods", "env")
+
+    def __init__(self, name, fields, methods, env):
+        self.name, self.fields, self.methods, self.env = name, fields, methods, env
+
+
+class StructInstance:
+    __slots__ = ("stype", "fields", "methods", "env")
+
+    def __init__(self, stype, fields, env):
+        self.stype, self.fields, self.env = stype, fields, env
+        self.methods = stype.methods
+        env.define("self", self)
+
+    def set_field(self, name, value):
+        if name not in self.fields:
+            raise EndError("结构体 %s 没有字段 %r" % (self.stype.name, name))
+        self.fields[name] = value
+        self.env.vars[name] = value
+
+
 class Builtin:
     __slots__ = ("name", "fn")
 
@@ -757,6 +870,11 @@ def fmt(v, top=True):
         return '"%s"' % v.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
     if isinstance(v, EndImage):
         return "<EndImage %dx%d>" % (len(v.arr[0]), len(v.arr))
+    if isinstance(v, StructInstance):
+        return "%s(%s)" % (v.stype.name, ", ".join(
+            "%s=%s" % (k, fmt(x, False)) for k, x in v.fields.items()))
+    if isinstance(v, StructType):
+        return "<结构体 %s>" % v.name
     if isinstance(v, EndFile):
         return "<文件 %s（%s 模式）>" % (v.path, v.mode)
     if isinstance(v, list):
@@ -781,6 +899,12 @@ def type_name(v):
         return "list"
     if isinstance(v, dict):
         return "map"
+    if isinstance(v, EndImage):
+        return "image"
+    if isinstance(v, StructInstance):
+        return v.stype.name
+    if isinstance(v, StructType):
+        return "struct"
     if isinstance(v, EndFile):
         return "file"
     if isinstance(v, (Function, Builtin)):
@@ -866,6 +990,10 @@ class EndImage:
 
     def __init__(self, arr):
         self.arr = arr
+
+
+# Image 原生模块为图像对象挂的方法表（Import <Image.end> 后填充）
+_IMAGE_METHODS = {}
 
 
 def _img_arg(v):
@@ -1329,7 +1457,69 @@ def _load_opencv_module():
     return members
 
 
-NATIVE_MODULES = {"opencv": _load_opencv_module}
+def _load_image_module():
+    """Image 原生模块：面向对象风格封装 opencv 的双模式底层。"""
+    cv = _load_opencv_module()
+
+    def cvcall(name):
+        fn = cv[name].fn
+
+        def call(*args):
+            return fn(*args)
+        call.__name__ = name
+        return call
+
+    # 图像对象的方法（img.save(...) / img.resize(...) 等）
+    for name in ("save", "size", "resize", "flip", "rotate", "cvtcolor",
+                 "blur", "rectangle", "circle", "line", "put_text"):
+        target = "imwrite" if name == "save" else name
+
+        def method(img, *args, _target=target):
+            fn = cvcall(_target)
+            if _target == "imwrite":  # imwrite(path, img) 参数顺序特殊
+                fn(args[0], img)
+                return img
+            result = fn(img, *args)
+            return img if _target in ("rectangle", "circle", "line", "put_text") else result
+
+        method.__name__ = name
+        _IMAGE_METHODS[name] = Builtin(name, method)
+
+    def pixel(img, x, y):
+        arr = _img_arg(img)
+        x, y = _int_arg(x, "x"), _int_arg(y, "y")
+        if y >= len(arr) or x >= len(arr[0]):
+            raise EndError("pixel 坐标越界")
+        return list(arr[y][x])
+
+    members = {
+        "mode": cv["mode"],
+        "open": cvcall("imread"), "read": cvcall("imread"),
+        "new": cvcall("new_image"), "new_image": cvcall("new_image"),
+        "save": cvcall("imwrite"), "write": cvcall("imwrite"),
+        "size": cvcall("size"), "resize": cvcall("resize"),
+        "flip": cvcall("flip"), "rotate": cvcall("rotate"),
+        "cvtcolor": cvcall("cvtcolor"), "blur": cvcall("blur"),
+        "rectangle": cvcall("rectangle"), "circle": cvcall("circle"),
+        "line": cvcall("line"), "put_text": cvcall("put_text"),
+        "imshow": cvcall("imshow"), "show": cvcall("show"), "waitkey": cvcall("waitkey"),
+        "pixel": pixel,
+        "BLACK": [0, 0, 0], "WHITE": [255, 255, 255],
+        "RED": [0, 0, 255], "GREEN": [0, 255, 0], "BLUE": [255, 0, 0],
+        "FLIP_V": 0, "FLIP_H": 1, "FLIP_BOTH": -1,
+        "ROTATE_90": 90, "ROTATE_180": 180, "ROTATE_270": 270,
+        "FILLED": -1,
+        "BGR2GRAY": cv["COLOR_BGR2GRAY"], "GRAY2BGR": cv["COLOR_GRAY2BGR"],
+        "BGR2RGB": cv["COLOR_BGR2RGB"], "RGB2BGR": cv["COLOR_RGB2BGR"],
+    }
+    for name, value in list(members.items()):
+        if callable(value):
+            members[name] = Builtin(name, value)
+    return members
+
+
+NATIVE_MODULES = {"opencv": _load_opencv_module, "Image": _load_image_module}
+NATIVE_MODULES["image"] = _load_image_module
 
 
 # ---------- 原生模块：file（Import <file.end>） ----------
@@ -1475,7 +1665,20 @@ class Interpreter:
                                % type_name(file))
             return None
 
-        def bi_ask(prompt=""):
+        def bi_input_from(prompt="", file=None, line=None):
+            """input_from：从标准输入（带提示）或文件/句柄读一行；EOF 返回 ""。"""
+            if file is not None:
+                if isinstance(file, EndFile):
+                    if "w" in file.mode or "a" in file.mode:
+                        raise EndError("input_from 的 file 句柄必须是读模式（r）", line)
+                    return file.f.readline().rstrip("\n")
+                if isinstance(file, str):
+                    try:
+                        with open(file, "r", encoding="utf-8") as fh:
+                            return fh.readline().rstrip("\n")
+                    except OSError as e:
+                        raise EndError("input_from file=%r：%s" % (file, e), line)
+                raise EndError("input_from 的 file 参数应为文件对象或路径字符串", line)
             try:
                 return input(str(prompt))
             except EOFError:
@@ -1552,8 +1755,8 @@ class Interpreter:
 
         import math
         builtins = {
-            "say": bi_print, "print": bi_print,  # say 是 print 的别名
-            "ask": bi_ask, "length": bi_length, "text": bi_text,
+            "print": bi_print, "input_from": bi_input_from,
+            "length": bi_length, "text": bi_text,
             "number": bi_number, "type": bi_type,
             "push": bi_push, "pop": bi_pop,
             "keys": bi_keys, "values": bi_values, "has": bi_has, "remove": bi_remove,
@@ -1598,12 +1801,45 @@ class Interpreter:
                 if idx < 0 or idx >= len(obj):
                     raise EndError("列表下标 %d 越界（长度 %d）" % (idx, len(obj)), line)
                 obj[idx] = value
+            elif isinstance(obj, StructInstance):
+                obj.set_field(idx, value)
             elif isinstance(obj, dict):
                 obj[idx] = value
             else:
                 raise EndError("%s 不支持下标赋值" % type_name(obj), line)
         elif tag == "expr":
             self.eval(stmt[1], env)
+        elif tag == "switch":
+            _, subject_e, cases, else_block, line = stmt
+            subject = self.eval(subject_e, env)
+            hit = False
+            for values, block in cases:
+                for ve in values:
+                    try:
+                        matched = truthy(binary_op("==", subject, self.eval(ve, env), line))
+                    except EndError:
+                        matched = False
+                    if matched:
+                        self.exec_block(block, Env(env))
+                        hit = True
+                        break
+                if hit:
+                    break
+            if not hit and else_block is not None:
+                self.exec_block(else_block, Env(env))
+        elif tag == "match":
+            _, cases, else_block, line = stmt
+            hit = False
+            for cond, block in cases:
+                if truthy(self.eval(cond, env)):
+                    self.exec_block(block, Env(env))
+                    hit = True
+                    break
+            if not hit and else_block is not None:
+                self.exec_block(else_block, Env(env))
+        elif tag == "structdef":
+            _, name, fields, methods, line = stmt
+            env.define(name, StructType(name, fields, methods, env))
         elif tag == "if":
             _, branches, else_block = stmt
             for cond, block in branches:
@@ -1804,6 +2040,20 @@ class Interpreter:
         if tag == "index":
             obj = self.eval(node[1], env)
             idx = self.eval(node[2], env)
+            if isinstance(obj, EndImage):
+                m = _IMAGE_METHODS.get(idx)
+                if m is None:
+                    raise EndError("图像对象没有方法 %r（可用：%s）"
+                                   % (idx, " ".join(sorted(_IMAGE_METHODS))))
+                return Builtin(idx, lambda *args, _m=m, _img=obj: _m.fn(_img, *args))
+            if isinstance(obj, StructInstance):
+                if idx in obj.fields:
+                    return obj.fields[idx]
+                if idx in obj.methods:
+                    params, block = obj.methods[idx]
+                    return Function(idx, params, block, obj.env)
+                raise EndError("结构体 %s 没有字段或方法 %r"
+                               % (obj.stype.name, idx))
             if isinstance(obj, EndFile):
                 m = obj.methods.get(idx)
                 if m is None:
@@ -1833,7 +2083,20 @@ class Interpreter:
         if tag == "call":
             callee = self.eval(node[1], env)
             args = [self.eval(a, env) for a in node[2]]
-            kwargs = {k: self.eval(v, env) for k, v in node[3]}
+            kwargs = {}
+            for k, v_ast in node[3]:
+                if k is None:
+                    spread = self.eval(v_ast, env)
+                    if not isinstance(spread, dict):
+                        raise EndError("** 展开需要 map，但收到 %s" % type_name(spread), node[4])
+                    for sk, sv in spread.items():
+                        if str(sk) in kwargs:
+                            raise EndError("展开 map 时关键字参数 %r 重复了" % str(sk), node[4])
+                        kwargs[str(sk)] = sv
+                else:
+                    if k in kwargs:
+                        raise EndError("关键字参数 %r 重复了" % k, node[4])
+                    kwargs[k] = self.eval(v_ast, env)
             return self.call(callee, args, kwargs, node[4])
         raise EndError("未知表达式 %r" % tag)
 
@@ -1852,29 +2115,54 @@ class Interpreter:
                 if m:
                     raise EndError("函数 %s 没有参数 %r" % (callee.name, m.group(1)), line)
                 raise EndError("函数 %s 的参数不对：%s" % (callee.name, msg), line)
-        if isinstance(callee, Function):
-            param_names = [p for p, _d in callee.params]
-            if len(args) > len(callee.params):
-                raise EndError("函数 %s 最多接受 %d 个参数，但收到 %d 个"
-                               % (callee.name, len(callee.params), len(args)), line)
-            bound = {}
-            for (p, _d), a in zip(callee.params, args):
-                bound[p] = a
+        if isinstance(callee, StructType):
+            fields_def = [(p, d) for p, d in callee.fields]
+            names = [p for p, _d in fields_def]
+            if len(args) > len(names):
+                raise EndError("结构体 %s 最多接受 %d 个字段值，但收到 %d 个"
+                               % (callee.name, len(names), len(args)), line)
+            bound = {p: a for (p, _d), a in zip(fields_def, args)}
             for k, v in kwargs.items():
-                if k not in param_names:
-                    raise EndError("函数 %s 没有参数 %r" % (callee.name, k), line)
+                if k not in names:
+                    raise EndError("结构体 %s 没有字段 %r" % (callee.name, k), line)
                 if k in bound:
-                    raise EndError("参数 %r 同时按位置和名字传入了" % k, line)
+                    raise EndError("字段 %r 同时按位置和名字传入了" % k, line)
                 bound[k] = v
-            missing = [p for p, d in callee.params if p not in bound and d is None]
+            local = Env(callee.env)
+            for p, d in fields_def:
+                local.define(p, bound[p] if p in bound else self.eval(d, local))
+            return StructInstance(callee, {p: local.vars[p] for p in names}, local)
+        if isinstance(callee, Function):
+            named_params = [(p, d) for p, d in callee.params if not p.startswith("**")]
+            param_names = [p for p, _d in named_params]
+            var_kw = next((p[2:] for p, _d in callee.params if p.startswith("**")), None)
+            if len(args) > len(param_names):
+                raise EndError("函数 %s 最多接受 %d 个参数，但收到 %d 个"
+                               % (callee.name, len(param_names), len(args)), line)
+            bound = {}
+            for (p, _d), a in zip(named_params, args):
+                bound[p] = a
+            extra = {}
+            for k, v in kwargs.items():
+                if k in param_names:
+                    if k in bound:
+                        raise EndError("参数 %r 同时按位置和名字传入了" % k, line)
+                    bound[k] = v
+                elif var_kw is not None:
+                    extra[k] = v
+                else:
+                    raise EndError("函数 %s 没有参数 %r" % (callee.name, k), line)
+            missing = [p for p, d in named_params if p not in bound and d is None]
             if missing:
                 raise EndError("函数 %s 缺少参数 %s" % (callee.name, "、".join(missing)), line)
             local = Env(callee.env)
-            for p, d in callee.params:
+            for p, d in named_params:
                 if p in bound:
                     local.define(p, bound[p])
                 else:
                     local.define(p, self.eval(d, local))  # 默认参数按调用时求值
+            if var_kw is not None:
+                local.define(var_kw, extra)
             try:
                 self.exec_block(callee.block, local)
             except ReturnEx as r:
@@ -1910,7 +2198,7 @@ def run_file(path):
 
 
 def repl():
-    print("End 语言 v0.6 交互式解释器（凡有开始，必有终结）")
+    print("End 语言 v0.7 交互式解释器（凡有开始，必有终结）")
     print("输入代码回车执行；代码块写完 end 结束；Ctrl+C / Ctrl+Z 退出。")
     interp = Interpreter()
     buf = []

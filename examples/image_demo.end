@@ -1,0 +1,35 @@
+~ Image.end：面向对象风格的图像模块（v0.7）
+~ 与 opencv.end 共用双模式底层：装了 opencv-python 用 cv2，否则纯 Python 降级
+
+Import <Image.end>
+
+print("Image 模式：", Image.mode)
+
+~ 1. 新建画布 + 对象方法绘图（方法原地修改并返回图像）
+let img be Image.new(320, 200, [40, 40, 40])
+img.rectangle(20, 20, 300, 180, Image.RED, 3)
+img.circle(160, 100, 50, [0, 200, 255], 2)
+img.line(20, 180, 300, 20, Image.WHITE, 1)
+img.put_text("IMAGE END", 60, 90, Image.WHITE, 2)
+print("画布尺寸：", img.size())
+
+~ 2. 读取像素
+print("左上角像素：", Image.pixel(img, 0, 0))
+
+~ 3. 变换返回新图像（原图不变）
+let rotated be img.rotate(Image.ROTATE_90)
+let flipped be img.flip(Image.FLIP_H)
+let small be img.resize(160, 100)
+let gray be img.cvtcolor(Image.BGR2GRAY)
+
+~ 4. 保存为 PNG
+img.save("image_demo.png")
+rotated.save("image_demo_rot.png")
+flipped.save("image_demo_flip.png")
+small.save("image_demo_small.png")
+gray.save("image_demo_gray.png")
+
+~ 5. 路径字符串也能直接读
+let again be Image.open("image_demo.png")
+print("重新读取尺寸：", again.size())
+print("Image.end 演示完成")

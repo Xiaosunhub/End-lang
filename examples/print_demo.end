@@ -3,7 +3,7 @@
 
 Import <file.end>
 
-~ ===== 1. print 基本用法（替代 say） =====
+~ ===== 1. print 基本用法 =====
 let name be "End"
 print("Hello,", "World!")          ~ 默认空格分隔
 print("a", "b", "c", sep = "-")    ~ sep 关键字参数
@@ -31,5 +31,7 @@ for l in file.lines("log.txt"):
 end
 print("共", length(file.lines("log.txt")), "行")
 
-~ say 仍然是 print 的别名，老代码不用改
-say("say 依然可用")
+~ input_from 替代原 ask：可带提示语，也能从文件读一行
+let answer be input_from("请输入（直接回车跳过）：")
+print("你输入的是：" + answer)
+print("从文件读第一行：" + input_from(file = "log.txt"))

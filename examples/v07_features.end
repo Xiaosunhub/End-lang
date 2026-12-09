@@ -1,0 +1,72 @@
+~ End 语言 v0.7 新特性总览
+
+~ ===== 1. switch：值匹配（多值 case / else 兜底）=====
+function kind_name(code):
+    switch code:
+    case 200, 201:
+        return "成功"
+    case 404:
+        return "未找到"
+    case 500:
+        return "服务器错误"
+    else:
+        return "未知状态 " + text(code)
+    end
+end
+print(kind_name(200), kind_name(404), kind_name(418))
+
+~ ===== 2. match：条件分支（首个为真即命中）=====
+function judge(n):
+    match:
+    case n < 0:
+        return "负数"
+    case n == 0:
+        return "零"
+    case n < 10:
+        return "一位数"
+    else:
+        return "大数"
+    end
+end
+print("judge:", judge(-3), judge(0), judge(7), judge(42))
+
+~ ===== 3. struct：结构体（字段默认值 + 方法 + self）=====
+struct Point:
+    x = 0
+    y = 0
+    to describe():
+        return "(" + text(x) + ", " + text(y) + ")"
+    end
+    to moved(dx, dy):
+        let p = Point(x + dx, y + dy)
+        return p
+    end
+end
+
+let p = Point(1, 2)
+print("p =", p, "| 方法：", p.describe())
+p.y = 9
+print("改字段后：", p.describe())
+let q = p.moved(3, 4)
+print("移动后：", q.describe(), "| 原对象未变：", p.describe())
+let named = Point(y = 5, x = 4)
+print("按名构造：", named)
+
+~ ===== 4. **kwargs：关键字参数收集与展开 =====
+function configure(host, port = 80, **options):
+    print("host =", host, "port =", port)
+    print("其他选项：", options)
+end
+configure("localhost", port = 8080, debug = true, tags = ["a", "b"])
+
+function dump(**items):
+    print("全部选项：", items)
+end
+let params = {x: 1, y: 2, z: 3}
+dump(**params)
+dump(**params, extra = "尾随参数")
+
+~ ===== 5. print / input_from：say 与 ask 已废除 =====
+print("print 是唯一输出函数")
+let first be input_from(file = "log.txt")
+print("从文件读第一行：", first)

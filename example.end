@@ -12,4 +12,4 @@ print val ~打印
 
 ~下面演示导入模块的使用
 print XXX["version"] ~模块的顶层变量
-say(XXX["hello"]()) ~调用模块里的函数
+print(XXX["hello"]()) ~调用模块里的函数

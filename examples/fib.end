@@ -8,7 +8,7 @@ to fib(n):
 end
 
 for i from 1 to 10:
-    say("fib(" + text(i) + ") =", fib(i))
+    print("fib(" + text(i) + ") =", fib(i))
 end
 
 # 记忆化版本（用 map 缓存）
@@ -25,4 +25,4 @@ to fib_fast(n):
     return result
 end
 
-say("fib_fast(30) =", fib_fast(30))
+print("fib_fast(30) =", fib_fast(30))

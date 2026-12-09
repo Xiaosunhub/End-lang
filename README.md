@@ -1,6 +1,6 @@
 # End 语言
 
-> 凡有开始，必有终结。End 是一门所有代码块都用 `end` 收尾的脚本语言（当前版本 v0.6）。
+> 凡有开始，必有终结。End 是一门所有代码块都用 `end` 收尾的脚本语言（当前版本 v0.7）。
 
 ## 快速开始
 
@@ -22,31 +22,31 @@ to greet(who, greeting = "Hello"): return greeting + ", " + who end
 
 # 条件（if ... end）
 if x > 5:
-    say("大")
+    print("大")
 else:
-    say("小")
+    print("小")
 end
 
 # 循环（while / for ... end）
 for i from 1 to 3:
-    say("i = {i}")                    # 字符串插值
+    print("i = {i}")                    # 字符串插值
 end
 for item in [1, 2, 3]:
-    say(item)
+    print(item)
 end
 
 # lambda、切片、错误处理
 let double be fn(x): x * 2 end
-say([1, 2, 3, 4][1:3])                # [2, 3]
+print([1, 2, 3, 4][1:3])                # [2, 3]
 try:
     raise "出错了"
 catch e:
-    say("捕获：" + e)
+    print("捕获：" + e)
 end
 
 # 模块（内置原生模块 opencv / file，或 Import <xxx.end>）
 Import <opencv.end>
-say(opencv.mode)
+print(opencv.mode)
 ```
 
 完整规范见 [SPEC.md](SPEC.md)。
@@ -55,7 +55,7 @@ say(opencv.mode)
 
 ```text
 end.py              解释器（词法 + 语法 + 执行 + 内置原生模块，单文件）
-SPEC.md             语言规范 v0.4（语法 EBNF、类型、内置函数、原生模块、留白清单）
+SPEC.md             语言规范 v0.7（语法 EBNF、类型、内置函数、原生模块、留白清单）
 example.end         用户语法草案（可运行）
 XXX.end             被导入的 End 模块示例
 examples/
@@ -68,13 +68,15 @@ examples/
   print_demo.end    v0.5 新特性：print 关键字参数与 >> 文件重定向
   function_demo.end v0.6 新特性：function 关键字与 let 自引用
   opencv_demo.end   opencv 模块绘图演示（生成 6 张 PNG）
+  image_demo.end    v0.7：Image.end 面向对象绘图演示（生成 5 张 PNG）
+  v07_features.end  v0.7：switch/match / struct / **kwargs / input_from 总览
 ```
 
 ## opencv 模块
 
 ```text
 Import <opencv.end>
-say(opencv.mode)                          # 当前模式（. 访问等价于 ["名字"]）
+print(opencv.mode)                        # 当前模式（. 访问等价于 ["名字"]）
 let imwrite be opencv.imwrite
 let img be opencv.new_image(400, 300, [40, 40, 40])
 opencv.rectangle(img, 40, 40, 360, 260, [0, 200, 255], 2)
