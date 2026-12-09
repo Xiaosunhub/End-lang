@@ -84,12 +84,8 @@ author_name = subprocess.check_output(
 author_email = subprocess.check_output(
     ["git", "config", "user.email"], cwd=ROOT, text=True).strip()
 status, commit = api("POST", "/repos/%s/%s/git/commits" % (owner, repo), {
-    "message": "End 语言 v0.6：凡有开始，必有终结\n\n"
-               "- 单文件 Python 解释器（词法/语法/执行 + 原生模块注册表）\n"
-               "- 完整规范 SPEC.md（EBNF、类型系统、内置函数、opencv/file 原生模块）\n"
-               "- 特性：end 收尾块、类型标注、模块导入、try/catch、字符串插值、"
-               "lambda/function、默认参数、切片、print 重定向（>>）、file 句柄\n"
-               "- 10 个示例程序",
+    "message": subprocess.check_output(
+        ["git", "log", "-1", "--format=%B"], cwd=ROOT, text=True).strip(),
     "tree": tree["sha"],
     "parents": [parent_sha],
     "author": {"name": author_name, "email": author_email,
