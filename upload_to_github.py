@@ -83,9 +83,13 @@ author_name = subprocess.check_output(
     ["git", "config", "user.name"], cwd=ROOT, text=True).strip()
 author_email = subprocess.check_output(
     ["git", "config", "user.email"], cwd=ROOT, text=True).strip()
+# 提交信息取最近版本提交（End 语言 vX.Y 开头），没有则退回 HEAD
+log = subprocess.check_output(
+    ["git", "log", "-12", "--format=%B%x00"], cwd=ROOT, text=True)
+blocks = [b.strip() for b in log.split("\x00") if b.strip()]
+msg = next((b for b in blocks if b.startswith("End 语言 v")), blocks[0])
 status, commit = api("POST", "/repos/%s/%s/git/commits" % (owner, repo), {
-    "message": subprocess.check_output(
-        ["git", "log", "-1", "--format=%B"], cwd=ROOT, text=True).strip(),
+    "message": msg,
     "tree": tree["sha"],
     "parents": [parent_sha],
     "author": {"name": author_name, "email": author_email,
