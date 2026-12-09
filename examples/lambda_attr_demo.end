@@ -1,0 +1,50 @@
+~ End 语言 v0.8 新特性：lambda 与 [[attribute]] 声明标注
+
+~ ===== 1. lambda：Python 风格匿名函数 =====
+let add be lambda x, y: x + y end
+print("add(2, 3) =", add(2, 3))
+
+let inc be lambda x = 10: x + 1 end
+print("inc() =", inc(), "| inc(5) =", inc(5))
+
+~ 括号风格也兼容（与 fn 一致）
+let sq be lambda(n): n ** 2 end
+print("sq(6) =", sq(6))
+
+~ 嵌套 lambda（每个 lambda 用自己的 end 收尾）
+let make be lambda name: lambda v: name + text(v) end end
+print("make(\"N=\")(9) =", make("N=")(9))
+
+~ ===== 2. [[属性]]：声明标注，attributes() 可查询 =====
+[[noreturn]]
+to fail(msg):
+    raise "致命错误：" + msg
+end
+print("fail 的属性：", attributes(fail))
+
+[[deprecated = "用 print 代替", version = 2]]
+function old_api():
+    return 1
+end
+print("old_api 的属性：", attributes(old_api))
+
+[[final]]
+struct Point:
+    x = 0
+    y = 0
+end
+print("Point 的属性：", attributes(Point))
+
+~ 也能标在 let 绑定的函数上
+[[cache, max_size = 100]]
+let counter = lambda n: n + 1 end
+print("counter 的属性：", attributes(counter))
+
+~ 无标注的值返回空 map
+print("普通值的属性：", attributes(1))
+
+try:
+    fail("磁盘已满")
+catch e:
+    print("捕获：", e)
+end

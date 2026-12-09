@@ -1,8 +1,16 @@
-# End 语言规范 v0.7
+# End 语言规范 v0.8
 
 > **理念：凡有开始，必有终结（Everything that begins must end）。**
 > End 语言中所有代码块都以 `end` 收尾——这也是语言名字的来源。
 > 显式的终结让代码块的边界一目了然，永不依赖缩进或花括号来猜测作用域。
+
+## v0.8 更新：lambda + [[属性]] 声明标注
+
+- **lambda**：Python 风格匿名函数 `lambda x, y = 2: 表达式 end`（无括号、支持默认值）；
+  括号风格 `lambda(x): ... end` 同样兼容（支持 `**kwargs`）。每个 lambda 用自己的 `end` 收尾
+- **[[属性]] 声明标注**：`[[noreturn]]`、`[[deprecated = "提示", version = 2]]` 写在
+  `to` / `function` / `struct` / `let` 声明前，运行时用 `attributes(名字)` 查询（返回 map，无标注返回空 map）。
+  纯名字属性值为 `true`，可带任意表达式值
 
 ## v0.7 更新：分支 / 结构体 / kwargs / 输入输出 / Image 模块
 
@@ -304,6 +312,7 @@ configure("host", **opts)        # 展开 map 为关键字参数
 |---|---|
 | `print(值...)` | 打印，多个参数用空格分隔；支持 sep/end/file |
 | `input_from(提示)` | 读一行输入（可带提示语；`file = 路径或句柄` 时从文件读） |
+| `attributes(值)` | 查询 [[...]] 声明标注，返回 map（无标注返回空 map） |
 | `length(v)` | string / list / map 的长度 |
 | `type(v)` | 返回类型名字符串 |
 | `text(v)` | 转字符串；`number(v)` 转数字（失败返回 nothing） |
@@ -374,7 +383,38 @@ raise 表达式              # 抛出任意值；未捕获则程序以错误终�
 try 能捕获：运行时错误（除零、类型错误、下标越界等）与 raise 抛出的值。
 不能捕获：break / continue / return（它们不是错误）。
 
-### 5.8 lambda 与默认参数（v0.4）
+### 5.8 lambda 与默认参数（v0.4；v0.8 增加 lambda 关键字）
+```text
+fn(x, y = 2): 表达式 end            # 括号风格
+function(x, y = 2): 表达式 end      # function 匿名别名
+lambda x, y = 2: 表达式 end         # Python 风格（无括号，v0.8）
+lambda(x, **opts): 表达式 end       # 括号风格支持 **kwargs
+```
+均为单表达式匿名函数，闭包捕获定义处变量；嵌套时每个 lambda 用自己的 `end` 收尾。
+
+### 5.13 [[属性]] 声明标注（v0.8）
+```text
+[[noreturn]]
+to fail(msg):
+    raise msg
+end
+
+[[deprecated = "用 print 代替", version = 2]]
+function old_api(): return 1 end
+
+[[final]]
+struct Point:
+    x = 0
+end
+
+[[cache, max_size = 100]]
+let step = lambda n: n + 1 end
+
+attributes(fail)    ~ {"noreturn": true}
+attributes(old_api) ~ {"deprecated": "用 print 代替", "version": 2}
+```
+规则：`[[...]]` 必须紧挨声明（`to` / `function` / `struct` / `let`）；纯名字属性值为 `true`，
+`名字 = 表达式` 可带任意值；重复属性报错；`attributes(值)` 对无标注值返回空 map。
 ```text
 fn(x): x * 2 end                          # 单表达式匿名函数
 to greet(name, greeting = "Hello"): ... end

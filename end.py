@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-End 语言解释器 v0.7
+End 语言解释器 v0.8
 ====================
 
 理念：凡有开始，必有终结（Everything that begins must end）。
@@ -42,6 +42,7 @@ KEYWORDS = {
     "from", "in", "by", "return", "break", "continue", "forget",
     "true", "false", "nothing", "and", "or", "not",
     "fn", "try", "catch", "raise", "switch", "case", "match", "struct",
+    "lambda",
 }
 
 TWO_CHAR_OPS = {"**", "==", "!=", "<=", ">=", ">>"}
@@ -258,6 +259,29 @@ class Parser:
            self.peek(2)[0] == "OP" and self.peek(2)[1] == ".":
             self.next(); self.next(); self.next()
             return ("nop",)
+
+        # [[属性]] 声明标注：[[noreturn]] / [[deprecated = "提示", cache]]
+        if t[0] == "OP" and t[1] == "[" and \
+           self.peek(1)[0] == "OP" and self.peek(1)[1] == "[":
+            self.next()
+            self.next()
+            attrs = []
+            while True:
+                self.skip_newlines()
+                aname = self.expect("NAME", what="属性名")[1]
+                aval = None
+                if self.accept("OP", "="):
+                    aval = self.parse_expr()
+                attrs.append((aname, aval))
+                if not self.accept("OP", ","):
+                    break
+            self.expect("OP", "]", what="]")
+            self.expect("OP", "]", what="]")
+            self.skip_newlines()
+            inner = self.parse_statement()
+            if inner[0] not in ("func", "structdef", "let"):
+                raise EndError("[[...]] 属性只能标注 to/function/struct/let 声明", t[2])
+            return ("attributed", attrs, inner, t[2])
 
         # Import <XXX.end> [as 别名] —— 模块导入
         if t[0] == "NAME" and t[1] in self.IMPORT_WORDS and \
@@ -660,6 +684,26 @@ class Parser:
                         raise EndError("插值表达式不完整：%r" % payload, t[2])
                     nodes.append(node)
             return ("interp", nodes)
+        if t[0] == "KW" and t[1] == "lambda":
+            # lambda：Python 风格 lambda x, y = 2: 表达式 end；lambda(...): 也兼容
+            self.next()
+            if self.accept("OP", "("):
+                params = self._parse_params()
+                self.expect("OP", ")", what=")")
+            else:
+                params = []
+                while self.at("NAME"):
+                    pname = self.next()[1]
+                    default = None
+                    if self.accept("OP", "="):
+                        default = self.parse_expr()
+                    params.append((pname, default))
+                    if not self.accept("OP", ","):
+                        break
+            self.expect("OP", ":", what=":")
+            body = self.parse_expr()
+            self.expect("KW", "end")
+            return ("lambda", params, body, t[2])
         if t[0] == "KW" and t[1] == "function":
             # function 匿名函数（fn 别名）；function 名字(...) 为命名函数表达式
             name = None
@@ -760,18 +804,20 @@ class Parser:
 # ============================================================
 
 class Function:
-    __slots__ = ("name", "params", "block", "env")
+    __slots__ = ("name", "params", "block", "env", "attributes")
 
     def __init__(self, name, params, block, env):
         self.name, self.params, self.block, self.env = name, params, block, env
+        self.attributes = None
 
 
 class StructType:
     """结构体类型：可调用为构造函数，实例是 StructInstance。"""
-    __slots__ = ("name", "fields", "methods", "env")
+    __slots__ = ("name", "fields", "methods", "env", "attributes")
 
     def __init__(self, name, fields, methods, env):
         self.name, self.fields, self.methods, self.env = name, fields, methods, env
+        self.attributes = None
 
 
 class StructInstance:
@@ -1665,6 +1711,12 @@ class Interpreter:
                                % type_name(file))
             return None
 
+        def bi_attributes(v):
+            """attributes：查询 [[...]] 声明标注，返回 map（无标注则空 map）。"""
+            if isinstance(v, (Function, StructType)) and v.attributes:
+                return dict(v.attributes)
+            return {}
+
         def bi_input_from(prompt="", file=None, line=None):
             """input_from：从标准输入（带提示）或文件/句柄读一行；EOF 返回 ""。"""
             if file is not None:
@@ -1756,7 +1808,7 @@ class Interpreter:
         import math
         builtins = {
             "print": bi_print, "input_from": bi_input_from,
-            "length": bi_length, "text": bi_text,
+            "length": bi_length, "text": bi_text, "attributes": bi_attributes,
             "number": bi_number, "type": bi_type,
             "push": bi_push, "pop": bi_pop,
             "keys": bi_keys, "values": bi_values, "has": bi_has, "remove": bi_remove,
@@ -1809,6 +1861,23 @@ class Interpreter:
                 raise EndError("%s 不支持下标赋值" % type_name(obj), line)
         elif tag == "expr":
             self.eval(stmt[1], env)
+        elif tag == "attributed":
+            _, attr_asts, inner, line = stmt
+            attrs = {}
+            for an, av in attr_asts:
+                if an in attrs:
+                    raise EndError("属性 %r 重复了" % an, line)
+                attrs[an] = self.eval(av, env) if av is not None else True
+            self.exec_stmt(inner, env)
+            target = None
+            if inner[0] in ("func", "structdef"):
+                target = env.vars.get(inner[1])
+            elif inner[0] == "let":
+                v = env.vars.get(inner[1])
+                if isinstance(v, (Function, StructType)):
+                    target = v
+            if isinstance(target, (Function, StructType)):
+                target.attributes = attrs
         elif tag == "switch":
             _, subject_e, cases, else_block, line = stmt
             subject = self.eval(subject_e, env)
@@ -2198,7 +2267,7 @@ def run_file(path):
 
 
 def repl():
-    print("End 语言 v0.7 交互式解释器（凡有开始，必有终结）")
+    print("End 语言 v0.8 交互式解释器（凡有开始，必有终结）")
     print("输入代码回车执行；代码块写完 end 结束；Ctrl+C / Ctrl+Z 退出。")
     interp = Interpreter()
     buf = []

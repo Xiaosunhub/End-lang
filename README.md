@@ -1,6 +1,6 @@
 # End 语言
 
-> 凡有开始，必有终结。End 是一门所有代码块都用 `end` 收尾的脚本语言（当前版本 v0.7）。
+> 凡有开始，必有终结。End 是一门所有代码块都用 `end` 收尾的脚本语言（当前版本 v0.8）。
 
 ## 快速开始
 
@@ -55,7 +55,7 @@ print(opencv.mode)
 
 ```text
 end.py              解释器（词法 + 语法 + 执行 + 内置原生模块，单文件）
-SPEC.md             语言规范 v0.7（语法 EBNF、类型、内置函数、原生模块、留白清单）
+SPEC.md             语言规范 v0.8（语法 EBNF、类型、内置函数、原生模块、留白清单）
 example.end         用户语法草案（可运行）
 XXX.end             被导入的 End 模块示例
 examples/
@@ -70,6 +70,7 @@ examples/
   opencv_demo.end   opencv 模块绘图演示（生成 6 张 PNG）
   image_demo.end    v0.7：Image.end 面向对象绘图演示（生成 5 张 PNG）
   v07_features.end  v0.7：switch/match / struct / **kwargs / input_from 总览
+  lambda_attr_demo.end v0.8：lambda 匿名函数与 [[属性]] 声明标注
 ```
 
 ## opencv 模块
