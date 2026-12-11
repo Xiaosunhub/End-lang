@@ -1,8 +1,18 @@
-# End 语言规范 v0.8
+# End 语言规范 v0.9
 
 > **理念：凡有开始，必有终结（Everything that begins must end）。**
 > End 语言中所有代码块都以 `end` 收尾——这也是语言名字的来源。
 > 显式的终结让代码块的边界一目了然，永不依赖缩进或花括号来猜测作用域。
+
+## v0.9 更新：标准库扩充
+
+新增 8 个原生模块（`Import <math.end>` 等，大小写写法均可，如 `Math.end`）：
+`math` / `string` / `list` / `json` / `time` / `os` / `statistics` / `random`，
+并新增内置函数 `sum` / `any` / `all` / `assert`。完整 API 见第 14 节。
+
+- 模块成员统一用 `名字.成员(...)` 调用（等价于 `名字["成员"](...)`）
+- `json` 的 JSON 文本建议用**单引号字符串**：双引号字符串里的 `{}` 会被当成插值语法
+- `os` 模块的文件操作函数都是显式调用，不会自动执行
 
 ## v0.8 更新：lambda + [[属性]] 声明标注
 
@@ -323,6 +333,9 @@ configure("host", **opts)        # 展开 map 为关键字参数
 | `random(n)` | 0..n-1 随机整数；`random(a, b)` 含两端 |
 | `join(list, sep)` / `split(s, sep)` | 字符串与列表互转 |
 | `upper(s)` / `lower(s)` | 大小写 |
+| `sum(list, start = 0)` | 数字列表求和 |
+| `any(list)` / `all(list)` | 按 End 真值规则判断任意 / 全部（0、空串、nothing、false 为假） |
+| `assert(条件, 消息 = "断言失败")` | 条件为假时抛出带消息的错误 |
 
 ---
 
@@ -530,3 +543,97 @@ print(img.size(), Image.pixel(img, 0, 0))
 常量：`BLACK WHITE RED GREEN BLUE`（BGR 颜色）、`FLIP_V FLIP_H FLIP_BOTH`、`ROTATE_90 ROTATE_180 ROTATE_270`、`FILLED`、`BGR2GRAY GRAY2BGR BGR2RGB RGB2BGR`、`mode`。
 
 示例：`examples/image_demo.end`（生成 5 张 PNG）。
+
+---
+
+## 14. 标准库原生模块（v0.9）
+
+模块名大小写不敏感：`Import <math.end>` 绑定 `math`，`Import <Math.end>` 绑定 `Math`。
+模块成员既可用 `math.sqrt(9)`，也可用 `math["sqrt"](9)`。所有函数参数错误都有中文报错。
+
+### 14.1 math.end
+
+| 成员 | 说明 |
+|---|---|
+| `pi` / `e` / `tau` / `inf` / `nan` | 常量 |
+| `sqrt` / `cbrt` / `pow(x, y)` | 平方根 / 立方根 / 幂 |
+| `log(x, [base])` / `log2` / `log10` | 对数（可指定底数） |
+| `exp sin cos tan asin acos atan` | 初等函数；还有 `atan2(y, x)` / `hypot(x, y)` |
+| `degrees` / `radians` | 弧度↔角度 |
+| `gcd(...)` / `lcm(...)` / `factorial(n)` | 最大公约数 / 最小公倍数 / 阶乘 |
+| `fmod(x, y)` / `trunc(x)` | 浮点取余 / 截断 |
+| `isfinite` / `isinf` / `isnan` | 数值判定 |
+| `clamp(x, lo, hi)` / `lerp(a, b, t)` / `sign(x)` / `dist(x1,y1,x2,y2)` | 实用数学工具 |
+
+内置函数里也有 `abs floor ceil round min max`。
+
+### 14.2 string.end
+
+| 成员 | 说明 |
+|---|---|
+| `strip` / `lstrip` / `rstrip` | 去首尾空白（可传字符集） |
+| `replace(s, old, new, [count])` / `find` / `rfind` / `count` | 替换与查找（`find` 未找到返回 -1） |
+| `starts_with` / `ends_with`（别名 `startswith` / `endswith`） | 前后缀判定 |
+| `capitalize` / `title` / `swapcase` | 大小写变换（内置还有 `upper` / `lower`） |
+| `is_alpha` / `is_digit` / `is_space` | 字符类型判定 |
+| `pad(s, width, [fill], [align])` / `zfill` | 填充对齐，`align` 为 left / right / center |
+| `reverse` / `repeat(s, n)` / `chars(s)` / `split_lines(s)` | 反转 / 重复 / 字符列表 / 按行拆分 |
+| `ord(ch)` / `chr(code)` | 字符与 Unicode 码点互转 |
+
+### 14.3 list.end
+
+| 成员 | 说明 |
+|---|---|
+| `sum(lst, [start])` / `any` / `all` | 聚合（内置也有同名函数） |
+| `sort(lst, [reverse])` / `reverse(lst)` | 返回**新列表**，不改原列表；只能排序同类数字或字符串 |
+| `unique` / `flatten` / `chunk(lst, size)` | 去重（保序）/ 展开一层 / 分块 |
+| `zip(...)` / `enumerate(lst, [start])` | 打包为列表的列表 / 带序号 |
+| `first` / `last` / `index(lst, v)` / `count(lst, v)` | 查询（`index` 未找到返回 -1） |
+| `insert(lst, i, v)` / `remove(lst, v)` / `extend(a, b)` | 原地修改并返回该列表 |
+| `copy` / `clear` / `take(lst, n)` / `drop(lst, n)` | 复制 / 清空 / 取前 n 个 / 跳过前 n 个 |
+| `shuffle(lst)` | 原地随机打乱（返回该列表） |
+
+### 14.4 json.end
+
+| 成员 | 说明 |
+|---|---|
+| `dumps(v, [indent])` | End 值 → JSON 字符串（map 的键转为字符串；中文不转义） |
+| `loads(s)` / `parse(s)` | JSON 字符串 → End 值；格式错误给出中文报错 |
+| `pretty(v)` | 等价于 `dumps(v, 2)` |
+
+例：`let data = json.loads('{"name": "End"}')`。JSON 里的 `{}` 请用**单引号**包裹，避免与双引号字符串的插值语法冲突。
+
+### 14.5 time.end
+
+| 成员 | 说明 |
+|---|---|
+| `timestamp()` / `clock()` / `monotonic()` | 秒级时间戳 / 高精度计时 / 单调时钟 |
+| `now()` | 本地时间字符串 `YYYY-MM-DD HH:MM:SS` |
+| `sleep(秒数)` | 休眠 |
+| `strftime(格式, [时间戳])` | 格式化本地时间 |
+| `strptime(文本, 格式)` | 解析时间，返回 map：`year month day hour minute second weekday timestamp` |
+
+### 14.6 os.end
+
+| 成员 | 说明 |
+|---|---|
+| `cwd()` / `chdir(path)` | 当前工作目录 / 切换目录 |
+| `list_dir([path])` / `exists` / `is_file` / `is_dir` | 目录与路径判定 |
+| `mkdir` / `makedirs` / `remove` / `rename(src, dst)` | 目录与文件操作（显式调用才执行） |
+| `join(...)` / `basename` / `dirname` / `splitext` / `abspath` | 路径处理（`splitext` 返回 `{root, ext}`） |
+| `size(path)` / `getenv(name, [default])` | 文件字节数 / 环境变量 |
+| `name` / `sep` / `linesep` | 平台常量（如 `nt`、`\`、`\r\n`） |
+
+### 14.7 statistics.end
+
+`mean fmean median median_low median_high mode multimode variance stdev pvariance pstdev harmonic_mean`，
+均接受数字列表，空列表与无效数据会报错。
+
+### 14.8 random.end
+
+`seed([n])` / `float()` / `randint(a, b)` / `uniform(a, b)` / `gauss(mu, sigma)` /
+`choice(list)` / `sample(list, k)` / `shuffle(list)`（原地打乱并返回）。
+内置函数 `random(n)` / `random(a, b)` 仍可直接用。
+
+示例：`examples/stdlib_demo.end`（一次演示全部模块）。
+

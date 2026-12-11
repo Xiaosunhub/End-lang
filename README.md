@@ -1,6 +1,6 @@
 # End 语言
 
-> 凡有开始，必有终结。End 是一门所有代码块都用 `end` 收尾的脚本语言（当前版本 v0.8）。
+> 凡有开始，必有终结。End 是一门所有代码块都用 `end` 收尾的脚本语言（当前版本 v0.9）。
 
 ## 快速开始
 
@@ -44,7 +44,9 @@ catch e:
     print("捕获：" + e)
 end
 
-# 模块（内置原生模块 opencv / file，或 Import <xxx.end>）
+# 模块（Import 标准库或自定义 .end 模块）
+Import <math.end>
+print(math.sqrt(16))
 Import <opencv.end>
 print(opencv.mode)
 ```
@@ -55,7 +57,7 @@ print(opencv.mode)
 
 ```text
 end.py              解释器（词法 + 语法 + 执行 + 内置原生模块，单文件）
-SPEC.md             语言规范 v0.8（语法 EBNF、类型、内置函数、原生模块、留白清单）
+SPEC.md             语言规范 v0.9（语法 EBNF、类型、内置函数、原生模块、标准库、留白清单）
 example.end         用户语法草案（可运行）
 XXX.end             被导入的 End 模块示例
 examples/
@@ -71,7 +73,27 @@ examples/
   image_demo.end    v0.7：Image.end 面向对象绘图演示（生成 5 张 PNG）
   v07_features.end  v0.7：switch/match / struct / **kwargs / input_from 总览
   lambda_attr_demo.end v0.8：lambda 匿名函数与 [[属性]] 声明标注
+  stdlib_demo.end   v0.9：8 个标准库模块与新增内置函数总览
 ```
+
+## 标准库
+
+```text
+Import <math.end>        ~ pi e sqrt pow log sin cos gcd factorial clamp ...
+Import <string.end>      ~ strip replace find pad chars split_lines ord/chr ...
+Import <list.end>        ~ sort unique flatten zip chunk shuffle ...
+Import <json.end>        ~ dumps loads pretty（JSON 文本用单引号写）
+Import <time.end>        ~ now timestamp sleep strftime strptime
+Import <os.end>          ~ cwd list_dir exists mkdir remove join splitext ...
+Import <statistics.end>  ~ mean median mode variance stdev ...
+Import <random.end>      ~ seed float randint uniform choice sample shuffle
+
+print(sum([1, 2, 3]), any([false, 2]), all([true, 1]))
+assert(1 == 1, "没问题")
+```
+
+模块名大小写均可（`math.end` / `Math.end`），成员用 `math.sqrt(9)` 或 `math["sqrt"](9)` 访问。
+完整 API 见 [SPEC.md](SPEC.md) 第 14 节；运行 `python end.py examples/stdlib_demo.end` 看全部演示。
 
 ## opencv 模块
 

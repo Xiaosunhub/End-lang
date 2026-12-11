@@ -1,0 +1,83 @@
+~ End 语言 v0.9 标准库演示
+~ 每个原生模块都是 Import <名字.end>，用 名字.成员(...) 调用
+
+Import <math.end>
+Import <string.end>
+Import <list.end>
+Import <json.end>
+Import <time.end>
+Import <os.end>
+Import <statistics.end>
+Import <random.end>
+
+print("=== math.end ===")
+print("pi =", math.pi)
+print("sqrt(144) =", math.sqrt(144))
+print("pow(2, 10) =", math.pow(2, 10))
+print("log(8, 2) =", math.log(8, 2))
+print("gcd(12, 18) =", math.gcd(12, 18), "lcm(4, 6) =", math.lcm(4, 6))
+print("factorial(6) =", math.factorial(6))
+print("clamp(15, 0, 10) =", math.clamp(15, 0, 10))
+print("sign(-7) =", math.sign(-7), "dist(0, 0, 3, 4) =", math.dist(0, 0, 3, 4))
+
+print("=== string.end ===")
+let s = string.strip("  Hello End  ")
+print(s, "|", string.title(s), "|", string.replace(s, "End", "语言"))
+print("starts_with =", string.starts_with(s, "Hello"), "find =", string.find(s, "End"))
+print("pad =", string.pad("7", 5, "0", "left"), "repeat =", string.repeat("ab", 3))
+print("chars =", string.chars("AB"), "ord/chr =", string.ord("A"), string.chr(66))
+print("is_digit =", string.is_digit("123"), "split_lines =", string.split_lines("a\nb"))
+
+print("=== list.end ===")
+let xs = [3, 1, 2, 2, 5]
+print("sort =", list.sort(xs), "reverse =", list.reverse(xs))
+print("unique =", list.unique(xs), "sum =", list.sum(xs))
+print("any/all =", list.any([false, 2]), list.all([true, 1]))
+print("chunk =", list.chunk([1, 2, 3, 4, 5], 2))
+print("zip =", list.zip([1, 2], ["a", "b"]))
+print("enumerate =", list.enumerate(["a", "b"], 1))
+print("index =", list.index(xs, 2), "count =", list.count(xs, 2))
+print("take/drop =", list.take(xs, 3), list.drop(xs, 3))
+
+print("=== json.end ===")
+~ 注意：JSON 里的花括号要用单引号字符串，双引号里的 { } 是字符串插值
+let raw = '{"name": "End", "version": 9, "ok": true, "tags": ["lang", "interpreter"]}'
+let data = json.loads(raw)
+print("name =", data["name"], "version =", data["version"])
+print("tags =", data["tags"])
+print("dumps =", json.dumps(data))
+print("pretty =")
+print(json.pretty({a: 1, b: [2, 3]}))
+
+print("=== time.end ===")
+let parsed = time.strptime("2026-12-11 10:30:00", "%Y-%m-%d %H:%M:%S")
+print("strptime =", parsed["year"], parsed["month"], parsed["day"],
+      parsed["hour"], parsed["minute"])
+print("strftime =", time.strftime("%Y-%m-%d %H:%M", parsed["timestamp"]))
+
+print("=== os.end ===")
+print("cwd =", os.cwd())
+print("end.py 存在 =", os.exists("end.py"), "examples 是目录 =", os.is_dir("examples"))
+print("join =", os.join("a", "b", "c.txt"))
+print("basename/splitext =", os.basename("dir/note.txt"), os.splitext("note.txt"))
+print("name/sep =", os.name, os.sep)
+
+print("=== statistics.end ===")
+let nums = [1, 2, 3, 4, 5]
+print("mean =", statistics.mean(nums), "median =", statistics.median(nums))
+print("mode =", statistics.mode(nums), "variance =", statistics.variance(nums))
+print("stdev =", statistics.stdev(nums), "pstdev =", statistics.pstdev(nums))
+
+print("=== random.end ===")
+random.seed(42)
+print("randint =", random.randint(1, 100), "choice =", random.choice(["a", "b", "c"]))
+print("uniform =", random.uniform(0, 1))
+
+print("=== 新增内置函数 ===")
+print("sum =", sum([1, 2, 3]), "any =", any([false, 2]), "all =", all([true, 1]))
+assert(length("End") == 3, "长度不对")
+try:
+    assert(false, "故意触发的断言")
+catch e:
+    print("catch =", e)
+end

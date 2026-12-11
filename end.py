@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-End 语言解释器 v0.8
+End 语言解释器 v0.9
 ====================
 
 理念：凡有开始，必有终结（Everything that begins must end）。
@@ -1568,6 +1568,553 @@ NATIVE_MODULES = {"opencv": _load_opencv_module, "Image": _load_image_module}
 NATIVE_MODULES["image"] = _load_image_module
 
 
+# ---------- 原生模块：标准库（math / string / list / json / time / os / statistics / random） ----------
+
+def _native_members(members):
+    """把模块成员里的 Python 可调用对象包装成 End 内置函数。"""
+    for name, value in list(members.items()):
+        if callable(value) and not isinstance(value, Builtin):
+            members[name] = Builtin(name, value)
+    return members
+
+
+def _narg(v, fname):
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        raise EndError("函数 %s 需要 number，但收到 %s" % (fname, type_name(v)))
+    return v
+
+
+def _iarg(v, fname):
+    n = _narg(v, fname)
+    if isinstance(n, float) and not n.is_integer():
+        raise EndError("函数 %s 需要整数，但收到 %s" % (fname, fmt(n)))
+    return int(n)
+
+
+def _sarg(v, fname):
+    if not isinstance(v, str):
+        raise EndError("函数 %s 需要 string，但收到 %s" % (fname, type_name(v)))
+    return v
+
+
+def _larg(v, fname):
+    if not isinstance(v, list):
+        raise EndError("函数 %s 需要 list，但收到 %s" % (fname, type_name(v)))
+    return v
+
+
+def _nums(v, fname, nonempty=False):
+    seq = _larg(v, fname)
+    if nonempty and not seq:
+        raise EndError("函数 %s 需要非空 list" % fname)
+    return [_narg(x, fname) for x in seq]
+
+
+def _os_error(e, what):
+    raise EndError("%s：%s" % (what, e))
+
+
+def _load_math_module():
+    import math as m
+
+    def sqrt(x):
+        x = _narg(x, "sqrt")
+        if x < 0:
+            raise EndError("sqrt 不能对负数开方")
+        return m.sqrt(x)
+
+    def cbrt(x):
+        return m.cbrt(_narg(x, "cbrt"))
+
+    def pow_(x, y):
+        return m.pow(_narg(x, "pow"), _narg(y, "pow"))
+
+    def log(x, base=None):
+        x = _narg(x, "log")
+        if x <= 0:
+            raise EndError("log 的真数必须大于 0")
+        if base is None:
+            return m.log(x)
+        b = _narg(base, "log")
+        if b <= 0 or b == 1:
+            raise EndError("log 的底数必须大于 0 且不能是 1")
+        return m.log(x, b)
+
+    def log2(x):
+        x = _narg(x, "log2")
+        if x <= 0:
+            raise EndError("log2 的真数必须大于 0")
+        return m.log2(x)
+
+    def log10(x):
+        x = _narg(x, "log10")
+        if x <= 0:
+            raise EndError("log10 的真数必须大于 0")
+        return m.log10(x)
+
+    def gcd(*xs):
+        return m.gcd(*[_iarg(x, "gcd") for x in xs]) if xs else 0
+
+    def lcm(*xs):
+        return m.lcm(*[_iarg(x, "lcm") for x in xs]) if xs else 1
+
+    def factorial(n):
+        n = _iarg(n, "factorial")
+        if n < 0:
+            raise EndError("factorial 需要非负整数")
+        return m.factorial(n)
+
+    def clamp(x, lo, hi):
+        x, lo, hi = _narg(x, "clamp"), _narg(lo, "clamp"), _narg(hi, "clamp")
+        if lo > hi:
+            raise EndError("clamp 的下界不能大于上界")
+        return min(max(x, lo), hi)
+
+    def lerp(a, b, t):
+        a, b, t = _narg(a, "lerp"), _narg(b, "lerp"), _narg(t, "lerp")
+        return a + (b - a) * t
+
+    def sign(x):
+        x = _narg(x, "sign")
+        return (x > 0) - (x < 0)
+
+    def dist(x1, y1, x2, y2):
+        a, b, c, d = (_narg(v, "dist") for v in (x1, y1, x2, y2))
+        return m.hypot(c - a, d - b)
+
+    unary = ("exp", "sin", "cos", "tan", "asin", "acos", "atan",
+             "degrees", "radians", "trunc", "isfinite", "isinf", "isnan")
+    members = {
+        "pi": m.pi, "e": m.e, "tau": m.tau, "inf": m.inf, "nan": m.nan,
+        "sqrt": sqrt, "cbrt": cbrt, "pow": pow_,
+        "log": log, "log2": log2, "log10": log10,
+        "atan2": lambda y, x: m.atan2(_narg(y, "atan2"), _narg(x, "atan2")),
+        "hypot": lambda x, y: m.hypot(_narg(x, "hypot"), _narg(y, "hypot")),
+        "gcd": gcd, "lcm": lcm, "factorial": factorial,
+        "fmod": lambda x, y: m.fmod(_narg(x, "fmod"), _narg(y, "fmod")),
+        "clamp": clamp, "lerp": lerp, "sign": sign, "dist": dist,
+    }
+    for name in unary:
+        fn = getattr(m, name)
+
+        def wrapper(x, _name=name, _fn=fn):
+            return _fn(_narg(x, _name))
+        wrapper.__name__ = name
+        members[name] = wrapper
+    return _native_members(members)
+
+
+def _load_string_module():
+    def strip(s, chars=None):
+        s = _sarg(s, "strip")
+        return s.strip(chars) if chars is not None else s.strip()
+
+    def lstrip(s, chars=None):
+        s = _sarg(s, "lstrip")
+        return s.lstrip(chars) if chars is not None else s.lstrip()
+
+    def rstrip(s, chars=None):
+        s = _sarg(s, "rstrip")
+        return s.rstrip(chars) if chars is not None else s.rstrip()
+
+    def replace(s, old, new, count=-1):
+        return _sarg(s, "replace").replace(_sarg(old, "replace"),
+                                          _sarg(new, "replace"), _iarg(count, "replace"))
+
+    def find(s, sub):
+        return _sarg(s, "find").find(_sarg(sub, "find"))
+
+    def rfind(s, sub):
+        return _sarg(s, "rfind").rfind(_sarg(sub, "rfind"))
+
+    def count(s, sub):
+        return _sarg(s, "count").count(_sarg(sub, "count"))
+
+    def starts_with(s, prefix):
+        return _sarg(s, "starts_with").startswith(_sarg(prefix, "starts_with"))
+
+    def ends_with(s, suffix):
+        return _sarg(s, "ends_with").endswith(_sarg(suffix, "ends_with"))
+
+    def zfill(s, width):
+        return _sarg(s, "zfill").zfill(_iarg(width, "zfill"))
+
+    def pad(s, width, fill=" ", align="center"):
+        s, fill = _sarg(s, "pad"), _sarg(fill, "pad")
+        width = _iarg(width, "pad")
+        if len(fill) != 1:
+            raise EndError("pad 的填充字符必须正好一个字符")
+        if align == "left":
+            return s.ljust(width, fill)
+        if align == "right":
+            return s.rjust(width, fill)
+        if align == "center":
+            return s.center(width, fill)
+        raise EndError("pad 的对齐方式只能是 left / right / center")
+
+    def repeat(s, n):
+        n = _iarg(n, "repeat")
+        if n < 0:
+            raise EndError("repeat 的次数不能是负数")
+        return _sarg(s, "repeat") * n
+
+    def ord_(ch):
+        ch = _sarg(ch, "ord")
+        if len(ch) != 1:
+            raise EndError("ord 需要单个字符")
+        return ord(ch)
+
+    def chr_(code):
+        try:
+            return chr(_iarg(code, "chr"))
+        except ValueError:
+            raise EndError("chr 的码点超出有效范围")
+
+    members = {
+        "strip": strip, "lstrip": lstrip, "rstrip": rstrip,
+        "replace": replace, "find": find, "rfind": rfind, "count": count,
+        "starts_with": starts_with, "ends_with": ends_with,
+        "startswith": starts_with, "endswith": ends_with,
+        "capitalize": lambda s: _sarg(s, "capitalize").capitalize(),
+        "title": lambda s: _sarg(s, "title").title(),
+        "swapcase": lambda s: _sarg(s, "swapcase").swapcase(),
+        "is_alpha": lambda s: _sarg(s, "is_alpha").isalpha(),
+        "is_digit": lambda s: _sarg(s, "is_digit").isdigit(),
+        "is_space": lambda s: _sarg(s, "is_space").isspace(),
+        "zfill": zfill, "pad": pad,
+        "reverse": lambda s: _sarg(s, "reverse")[::-1],
+        "repeat": repeat, "chars": lambda s: list(_sarg(s, "chars")),
+        "split_lines": lambda s: _sarg(s, "split_lines").splitlines(),
+        "ord": ord_, "chr": chr_,
+    }
+    return _native_members(members)
+
+
+def _load_list_module():
+    def sum_(lst, start=0):
+        vals = _nums(lst, "sum")
+        try:
+            return sum(vals, start)
+        except TypeError:
+            raise EndError("sum 只能对数字列表求和")
+
+    def any_(lst):
+        return any(truthy(x) for x in _larg(lst, "any"))
+
+    def all_(lst):
+        return all(truthy(x) for x in _larg(lst, "all"))
+
+    def sort(lst, reverse=False):
+        vals = _larg(lst, "sort")[:]
+        if any(isinstance(x, bool) or not isinstance(x, (int, float, str)) for x in vals):
+            raise EndError("sort 只能排序数字或字符串列表")
+        if any(isinstance(x, (int, float)) for x in vals) and \
+           any(isinstance(x, str) for x in vals):
+            raise EndError("sort 不能混排数字和字符串")
+        vals.sort(reverse=truthy(reverse))
+        return vals
+
+    def reverse(lst):
+        return _larg(lst, "reverse")[::-1]
+
+    def shuffle(lst):
+        lst = _larg(lst, "shuffle")
+        _random.shuffle(lst)
+        return lst
+
+    def unique(lst):
+        out = []
+        for x in _larg(lst, "unique"):
+            if not any(x == y for y in out):
+                out.append(x)
+        return out
+
+    def flatten(lst):
+        out = []
+        for x in _larg(lst, "flatten"):
+            if isinstance(x, list):
+                out.extend(x)
+            else:
+                out.append(x)
+        return out
+
+    def zip_(*seqs):
+        if not seqs:
+            return []
+        seqs = [_larg(s, "zip") for s in seqs]
+        return [list(items) for items in zip(*seqs)]
+
+    def enumerate_(lst, start=0):
+        return [[i, v] for i, v in enumerate(_larg(lst, "enumerate"), _iarg(start, "enumerate"))]
+
+    def chunk(lst, size):
+        size = _iarg(size, "chunk")
+        if size <= 0:
+            raise EndError("chunk 的块大小必须大于 0")
+        vals = _larg(lst, "chunk")
+        return [vals[i:i + size] for i in range(0, len(vals), size)]
+
+    def index(lst, value):
+        for i, x in enumerate(_larg(lst, "index")):
+            if x == value:
+                return i
+        return -1
+
+    def count(lst, value):
+        return sum(1 for x in _larg(lst, "count") if x == value)
+
+    def insert(lst, i, value):
+        lst = _larg(lst, "insert")
+        lst.insert(_iarg(i, "insert"), value)
+        return lst
+
+    def remove_value(lst, value):
+        lst = _larg(lst, "remove")
+        for i, x in enumerate(lst):
+            if x == value:
+                del lst[i]
+                return lst
+        raise EndError("remove：列表中没有这个值")
+
+    def extend(a, b):
+        a, b = _larg(a, "extend"), _larg(b, "extend")
+        a.extend(b)
+        return a
+
+    def take(lst, n):
+        return _larg(lst, "take")[:_iarg(n, "take")]
+
+    def drop(lst, n):
+        return _larg(lst, "drop")[_iarg(n, "drop"):]
+
+    members = {
+        "sum": sum_, "any": any_, "all": all_, "sort": sort, "sorted": sort,
+        "reverse": reverse, "shuffle": shuffle, "unique": unique, "flatten": flatten,
+        "zip": zip_, "enumerate": enumerate_, "chunk": chunk,
+        "first": lambda lst: _larg(lst, "first")[0] if _larg(lst, "first") else None,
+        "last": lambda lst: _larg(lst, "last")[-1] if _larg(lst, "last") else None,
+        "index": index, "count": count, "insert": insert, "remove": remove_value,
+        "extend": extend, "copy": lambda lst: _larg(lst, "copy")[:],
+        "clear": lambda lst: (_larg(lst, "clear").clear() or lst),
+        "take": take, "drop": drop,
+    }
+    return _native_members(members)
+
+
+def _load_json_module():
+    import json as _json
+
+    def _jsonable(v):
+        if v is None or isinstance(v, (bool, str, int, float)):
+            return v
+        if isinstance(v, list):
+            return [_jsonable(x) for x in v]
+        if isinstance(v, dict):
+            return {str(k): _jsonable(x) for k, x in v.items()}
+        raise EndError("json：不能序列化 %s" % type_name(v))
+
+    def dumps(v, indent=None):
+        if indent is not None:
+            indent = _iarg(indent, "dumps")
+        return _json.dumps(_jsonable(v), ensure_ascii=False, indent=indent)
+
+    def loads(s):
+        try:
+            return _json.loads(_sarg(s, "loads"))
+        except ValueError as e:
+            raise EndError("json：格式错误（%s）" % e)
+
+    members = {"dumps": dumps, "loads": loads,
+               "pretty": lambda v: dumps(v, 2),
+               "parse": loads}
+    return _native_members(members)
+
+
+def _load_time_module():
+    import time as t
+    import datetime as dt
+
+    def now():
+        return dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+    def sleep(seconds):
+        seconds = _narg(seconds, "sleep")
+        if seconds < 0:
+            raise EndError("sleep 的秒数不能是负数")
+        t.sleep(seconds)
+        return None
+
+    def strftime(fmt, ts=None):
+        fmt = _sarg(fmt, "strftime")
+        ts = t.time() if ts is None else _narg(ts, "strftime")
+        try:
+            return t.strftime(fmt, t.localtime(ts))
+        except ValueError as e:
+            raise EndError("strftime：%s" % e)
+
+    def strptime(text, fmt):
+        try:
+            d = dt.datetime.strptime(_sarg(text, "strptime"), _sarg(fmt, "strptime"))
+        except ValueError as e:
+            raise EndError("strptime：%s" % e)
+        return {
+            "year": d.year, "month": d.month, "day": d.day,
+            "hour": d.hour, "minute": d.minute, "second": d.second,
+            "weekday": d.isoweekday(), "timestamp": d.timestamp(),
+        }
+
+    members = {
+        "now": now, "sleep": sleep, "strftime": strftime, "strptime": strptime,
+        "timestamp": t.time, "clock": t.perf_counter, "monotonic": t.monotonic,
+    }
+    return _native_members(members)
+
+
+def _load_os_module():
+    import os as o
+
+    def patharg(v, fname):
+        return _sarg(v, fname)
+
+    def list_dir(path="."):
+        try:
+            return sorted(o.listdir(patharg(path, "list_dir")))
+        except OSError as e:
+            _os_error(e, "list_dir")
+
+    def mkdir(path):
+        try:
+            o.mkdir(patharg(path, "mkdir"))
+        except OSError as e:
+            _os_error(e, "mkdir")
+        return True
+
+    def makedirs(path):
+        try:
+            o.makedirs(patharg(path, "makedirs"), exist_ok=True)
+        except OSError as e:
+            _os_error(e, "makedirs")
+        return True
+
+    def remove(path):
+        try:
+            o.remove(patharg(path, "remove"))
+        except OSError as e:
+            _os_error(e, "remove")
+        return True
+
+    def rename(src, dst):
+        try:
+            o.rename(patharg(src, "rename"), patharg(dst, "rename"))
+        except OSError as e:
+            _os_error(e, "rename")
+        return True
+
+    def join(*parts):
+        return o.path.join(*[patharg(p, "join") for p in parts])
+
+    def splitext(path):
+        root, ext = o.path.splitext(patharg(path, "splitext"))
+        return {"root": root, "ext": ext}
+
+    def size(path):
+        try:
+            return o.path.getsize(patharg(path, "size"))
+        except OSError as e:
+            _os_error(e, "size")
+
+    def getenv(name, default=None):
+        return o.environ.get(patharg(name, "getenv"), default)
+
+    members = {
+        "cwd": o.getcwd, "chdir": lambda p: o.chdir(patharg(p, "chdir")),
+        "list_dir": list_dir, "exists": lambda p: o.path.exists(patharg(p, "exists")),
+        "is_file": lambda p: o.path.isfile(patharg(p, "is_file")),
+        "is_dir": lambda p: o.path.isdir(patharg(p, "is_dir")),
+        "mkdir": mkdir, "makedirs": makedirs, "remove": remove, "rename": rename,
+        "join": join, "basename": lambda p: o.path.basename(patharg(p, "basename")),
+        "dirname": lambda p: o.path.dirname(patharg(p, "dirname")),
+        "splitext": splitext, "abspath": lambda p: o.path.abspath(patharg(p, "abspath")),
+        "size": size, "getenv": getenv,
+        "name": o.name, "sep": o.sep, "linesep": o.linesep,
+    }
+    return _native_members(members)
+
+
+def _load_statistics_module():
+    import statistics as s
+
+    def _stat(fn, v, name, nonempty=True):
+        nums = _nums(v, name, nonempty=nonempty)
+        try:
+            return fn(nums)
+        except s.StatisticsError as e:
+            raise EndError("%s：%s" % (name, e))
+
+    members = {
+        "mean": lambda v: _stat(s.mean, v, "mean"),
+        "fmean": lambda v: _stat(s.fmean, v, "fmean"),
+        "median": lambda v: _stat(s.median, v, "median"),
+        "median_low": lambda v: _stat(s.median_low, v, "median_low"),
+        "median_high": lambda v: _stat(s.median_high, v, "median_high"),
+        "mode": lambda v: _stat(s.mode, v, "mode"),
+        "multimode": lambda v: _stat(s.multimode, v, "multimode"),
+        "variance": lambda v: _stat(s.variance, v, "variance"),
+        "stdev": lambda v: _stat(s.stdev, v, "stdev"),
+        "pvariance": lambda v: _stat(s.pvariance, v, "pvariance"),
+        "pstdev": lambda v: _stat(s.pstdev, v, "pstdev"),
+        "harmonic_mean": lambda v: _stat(s.harmonic_mean, v, "harmonic_mean"),
+    }
+    return _native_members(members)
+
+
+def _load_random_module():
+    def choice(lst):
+        lst = _larg(lst, "choice")
+        if not lst:
+            raise EndError("choice 不能从空列表里选")
+        return _random.choice(lst)
+
+    def sample(lst, k):
+        lst = _larg(lst, "sample")
+        k = _iarg(k, "sample")
+        if k < 0 or k > len(lst):
+            raise EndError("sample 的个数超出范围")
+        return _random.sample(lst, k)
+
+    def randint(a, b):
+        return _random.randint(_iarg(a, "randint"), _iarg(b, "randint"))
+
+    def uniform(a, b):
+        return _random.uniform(_narg(a, "uniform"), _narg(b, "uniform"))
+
+    def gauss(mu, sigma):
+        return _random.gauss(_narg(mu, "gauss"), _narg(sigma, "gauss"))
+
+    members = {
+        "seed": lambda n=None: (_random.seed(n) or None),
+        "float": _random.random, "randint": randint, "uniform": uniform,
+        "gauss": gauss, "choice": choice, "sample": sample,
+        "shuffle": lambda lst: (lambda x: (_random.shuffle(x) or x))(_larg(lst, "shuffle")),
+    }
+    return _native_members(members)
+
+
+def _register_native(name, loader):
+    """注册原生模块，同时允许大写写法（math.end / Math.end 均可）。"""
+    for key in (name, name.lower(), name.upper(), name.capitalize()):
+        NATIVE_MODULES[key] = loader
+
+
+for _modname, _loader in (
+    ("math", _load_math_module), ("string", _load_string_module),
+    ("list", _load_list_module), ("json", _load_json_module),
+    ("time", _load_time_module), ("os", _load_os_module),
+    ("statistics", _load_statistics_module), ("random", _load_random_module),
+):
+    _register_native(_modname, _loader)
+
+
 # ---------- 原生模块：file（Import <file.end>） ----------
 
 class EndFile:
@@ -1805,6 +2352,26 @@ class Interpreter:
             need(isinstance(s, str) and isinstance(sep, str), "split(s, sep) 参数类型不对", line)
             return s.split(sep)
 
+        def bi_sum(lst, start=0, line=None):
+            need(isinstance(lst, list), "sum() 需要 list，但收到 %s" % type_name(lst), line)
+            try:
+                return sum(lst, start)
+            except TypeError:
+                raise EndError("sum() 只能对数字列表求和", line)
+
+        def bi_any(lst, line=None):
+            need(isinstance(lst, list), "any() 需要 list，但收到 %s" % type_name(lst), line)
+            return any(truthy(x) for x in lst)
+
+        def bi_all(lst, line=None):
+            need(isinstance(lst, list), "all() 需要 list，但收到 %s" % type_name(lst), line)
+            return all(truthy(x) for x in lst)
+
+        def bi_assert(cond, msg="断言失败", line=None):
+            if not truthy(cond):
+                raise EndError(str(msg), line)
+            return None
+
         import math
         builtins = {
             "print": bi_print, "input_from": bi_input_from,
@@ -1817,6 +2384,7 @@ class Interpreter:
             "round": lambda x: num_check(x, "round", None) and round(x),
             "min": min, "max": max, "range": bi_range, "random": bi_random,
             "join": bi_join, "split": bi_split,
+            "sum": bi_sum, "any": bi_any, "all": bi_all, "assert": bi_assert,
             "upper": lambda s: s.upper(), "lower": lambda s: s.lower(),
         }
         for name, fn in builtins.items():
@@ -2267,7 +2835,7 @@ def run_file(path):
 
 
 def repl():
-    print("End 语言 v0.8 交互式解释器（凡有开始，必有终结）")
+    print("End 语言 v0.9 交互式解释器（凡有开始，必有终结）")
     print("输入代码回车执行；代码块写完 end 结束；Ctrl+C / Ctrl+Z 退出。")
     interp = Interpreter()
     buf = []
