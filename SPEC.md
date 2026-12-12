@@ -1,8 +1,19 @@
-# End 语言规范 v0.9
+# End 语言规范 v0.10
 
 > **理念：凡有开始，必有终结（Everything that begins must end）。**
 > End 语言中所有代码块都以 `end` 收尾——这也是语言名字的来源。
 > 显式的终结让代码块的边界一目了然，永不依赖缩进或花括号来猜测作用域。
+
+## v0.10 更新：标准库第二批（67 个模块）
+
+在 v0.9 的 8 个模块基础上新增 67 个原生模块（完整清单见第 15 节），覆盖正则、
+数据库、文本处理、编码、日期、网络、文件归档、图形数学、中文工具等方向。
+同时：
+
+- **成员名可以是关键字**：`fnmatch.match(...)`、`x.end` 等写法合法
+  （`.` 后接受任意名字，等价于 `["名字"]`）
+- 所有新模块函数统一带类型校验与中文报错；可选参数缺省时使用各自默认值
+- 模块名大小写均可（`Import <SQLITE.end>` 亦可）
 
 ## v0.9 更新：标准库扩充
 
@@ -636,4 +647,110 @@ print(img.size(), Image.pixel(img, 0, 0))
 内置函数 `random(n)` / `random(a, b)` 仍可直接用。
 
 示例：`examples/stdlib_demo.end`（一次演示全部模块）。
+
+---
+
+## 15. 标准库第二批（v0.10，67 个模块）
+
+模块成员同样用 `模块.成员(...)` 调用。以下按方向分组，每个模块列出代表性成员；
+未列出的成员见 `end.py` 中对应的 `_load_*_module`。
+
+**文本与格式化**
+
+| 模块 | 代表成员 |
+|---|---|
+| `re` | match / search / fullmatch / findall / sub / split / escape（匹配结果返回 map） |
+| `textwrap` | wrap / fill / shorten / dedent / indent |
+| `difflib` | ratio / close_matches |
+| `unicodedata` | name / category / normalize / east_asian_width |
+| `slug` | slugify（URL 友好化） |
+| `strcase` | words / snake / kebab / camel / pascal（大小写风格互转） |
+| `humanize` | bytes / comma / ordinal / percent |
+| `textstat` | words / sentences / chars / reading_time / top_words（中文按字计数） |
+| `markdown` | to_html（标题/列表/代码块/引用/粗斜体/链接） |
+
+**数据与序列化**
+
+| 模块 | 代表成员 |
+|---|---|
+| `json`（v0.9）/ `csv` / `toml` / `config`（INI） / `dotenv` | 各格式的 parse / dumps（或 load / write / read） |
+| `collections` | counter / most_common |
+| `itertools` | product / permutations / combinations / chain / accumulate / repeat / islice / pairwise / zip_longest |
+| `heapq` / `bisect` | nlargest / nsmallest；find / insert |
+| `copy` | deepcopy / shallow |
+| `maps` | merge / pick / omit / invert / get / set_default / from_pairs |
+
+**编码、哈希与安全**
+
+| 模块 | 代表成员 |
+|---|---|
+| `hashlib` | digest / digest_file（sha256 等） |
+| `base64` | encode / decode / url_encode / url_decode / b32_encode / b32_decode |
+| `hex` | hex_encode / hex_decode / to_hex / from_hex / to_bin / from_bin / b36_encode / b36_decode |
+| `secrets` | token_hex / token_url / randbelow / choice / compare |
+| `uuid` | new4 / parse / is_valid / nil |
+| `cipher` | caesar / rot13 / vigenere |
+| `morse` | encode / decode |
+| `password` | generate / strength |
+| `shortid` | new / time_id |
+
+**日期时间**
+
+| 模块 | 代表成员 |
+|---|---|
+| `datetime` | parts / iso / add_days / diff_days / weekday / add |
+| `calendar` | is_leap / days_in_month / weekday / month_name / month_matrix / months / weekdays |
+| `time`（v0.9） | now / timestamp / sleep / strftime / strptime |
+
+**文件与系统**
+
+| 模块 | 代表成员 |
+|---|---|
+| `path` | home / parent / stem / suffix / walk / absolute / normalize |
+| `shutil` | copy / move / disk_usage / which |
+| `tempfile` | tmp_file / tmp_dir / dir |
+| `glob` / `fnmatch` | find；match |
+| `zipfile` | list / add / extract_all |
+| `os`（v0.9）/ `sys` / `platform` / `socket` | 系统、参数、平台与主机信息；sys.exit |
+| `process` | run（shell 命令或参数列表，返回 {code, stdout, stderr, ok}） |
+| `log` | set_file / info / warn / error / debug |
+| `url` | quote / unquote / encode_query / parse_query / open_text / join |
+| `webbrowser` | open |
+
+**数据库**
+
+| 模块 | 代表成员 |
+|---|---|
+| `sqlite` | connect 返回数据库对象，`db.exec(sql, 参数...)` / `db.query(sql, 参数...)`（返回 map 列表）/ `db.close()`，`?` 占位符参数化查询 |
+
+**数学、图形与科学**
+
+| 模块 | 代表成员 |
+|---|---|
+| `bit` | band / bor / bxor / bnot / shl / shr / popcount / bit_length |
+| `matrix` | add / sub / scale / mul / transpose / identity / det（2x2、3x3） |
+| `vector` | add / sub / scale / dot / cross / length / normalize / angle |
+| `shapes` | circle_area / circle_circumference / rect_area / triangle_area / heron / sphere_volume |
+| `primes` | is_prime / factorize / primes_below / nth_prime |
+| `fuzzy` | levenshtein / similarity / soundex |
+| `physics` | kinetic / potential / force / rest_energy / momentum + c / g 等常量 |
+| `colorsys` | hsv_to_rgb / rgb_to_hsv / hls_to_rgb / rgb_to_hls |
+| `units` | convert（长度 / 重量 / 温度 / 数据容量） |
+| `statistics` / `math`（v0.9） | 统计与数学 |
+
+**中文与实用工具**
+
+| 模块 | 代表成员 |
+|---|---|
+| `chinese` | to_cn / to_cn_upper / money（中文数字与金额大写） |
+| `validate` | phone / email / luhn / idcard |
+| `lorem` / `fake` | 假文与假数据生成 |
+| `chart` | bar / sparkline（ASCII 图表） |
+| `table` | make（CJK 对齐感知的 ASCII 表格） |
+| `progress` | bar |
+| `dice` / `cards` | roll / d / coin；deck / deal |
+| `html` / `ipaddress` / `xml` | escape / unescape；parse / is_valid；parse / parse_file |
+| `sqlite` / `zipfile` / `process` / `log` | 见上 |
+
+示例：`examples/stdlib2_demo.end`（67 个模块全部 assert 校验）。
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-End 语言解释器 v0.9
+End 语言解释器 v0.10
 ====================
 
 理念：凡有开始，必有终结（Everything that begins must end）。
@@ -641,9 +641,12 @@ class Parser:
                 self.expect("OP", ")", what=")")
                 expr = ("call", expr, args, kwargs, self.peek()[2])
             elif self.accept("OP", "."):
-                # 成员访问：x.name 等价于 x["name"]（模块、map 通用）
-                name = self.expect("NAME", what="成员名")[1]
-                expr = ("index", expr, ("str", name))
+                # 成员访问：x.name 等价于 x["name"]（模块、map 通用；
+                # 成员名可以是关键字，如 fnmatch.match）
+                t = self.next()
+                if t[0] not in ("NAME", "KW"):
+                    raise EndError("应为成员名，但看到 %r" % t[1], t[2])
+                expr = ("index", expr, ("str", str(t[1])))
             elif self.accept("OP", "["):
                 first = None
                 if not self.at("OP", ":"):
@@ -923,6 +926,8 @@ def fmt(v, top=True):
         return "<结构体 %s>" % v.name
     if isinstance(v, EndFile):
         return "<文件 %s（%s 模式）>" % (v.path, v.mode)
+    if isinstance(v, EndDB):
+        return "<数据库 %s>" % v.path
     if isinstance(v, list):
         return "[" + ", ".join(fmt(x, False) for x in v) + "]"
     if isinstance(v, dict):
@@ -953,6 +958,8 @@ def type_name(v):
         return "struct"
     if isinstance(v, EndFile):
         return "file"
+    if isinstance(v, EndDB):
+        return "database"
     if isinstance(v, (Function, Builtin)):
         return "function"
     return "unknown"
@@ -2115,6 +2122,2420 @@ for _modname, _loader in (
     _register_native(_modname, _loader)
 
 
+# ---------- 原生模块：标准库第二批（67 个） ----------
+
+def _varg(kind, v, fname):
+    """按类型说明校验单个参数；kind 带问号表示可省略。"""
+    if v is None:
+        return None
+    k = kind[:-1] if kind.endswith("?") else kind
+    if k == "num":
+        return _narg(v, fname)
+    if k == "int":
+        return _iarg(v, fname)
+    if k == "str":
+        return _sarg(v, fname)
+    if k == "list":
+        return _larg(v, fname)
+    if k == "map":
+        if not isinstance(v, dict):
+            raise EndError("函数 %s 需要 map，但收到 %s" % (fname, type_name(v)))
+        return v
+    if k == "bool":
+        if not isinstance(v, bool):
+            raise EndError("函数 %s 需要 boolean，但收到 %s" % (fname, type_name(v)))
+        return v
+    return v
+
+
+def _fn(name, pyfn, spec):
+    """按 spec 构建带类型校验的 End 内置函数；spec 为 [(参数名, 类型), ...]，
+    spec 为 None 表示变长参数（仅位置参数）。"""
+    if spec is None:
+        def call(*args, **kwargs):
+            if kwargs:
+                raise EndError("函数 %s 不接受关键字参数" % name)
+            return pyfn(*args)
+        call.__name__ = name
+        return Builtin(name, call)
+    req = [s[0] for s in spec if not s[1].endswith("?")]
+    names = [s[0] for s in spec]
+
+    def call(*args, **kwargs):
+        if len(args) > len(spec):
+            raise EndError("函数 %s 最多接受 %d 个参数，但收到 %d 个"
+                           % (name, len(spec), len(args)))
+        vals = {}
+        for (an, _k), a in zip(spec, args):
+            if an in vals:
+                raise EndError("函数 %s 的参数 %r 重复了" % (name, an))
+            vals[an] = a
+        for k, v in kwargs.items():
+            if k not in names:
+                raise EndError("函数 %s 没有参数 %r" % (name, k))
+            if k in vals:
+                raise EndError("参数 %r 同时按位置和名字传入了" % k)
+            vals[k] = v
+        missing = [a for a in req if a not in vals]
+        if missing:
+            raise EndError("函数 %s 缺少参数 %s" % (name, "、".join(missing)))
+        out = []
+        for an, k in spec:
+            if an in vals:
+                out.append(_varg(k, vals[an], name))
+            elif not k.endswith("?"):
+                out.append(None)  # 必选参数理论已在 missing 拦截，兜底
+            # 可选参数缺省时省略，让 Python 侧的默认值生效
+        return pyfn(*out)
+    call.__name__ = name
+    return Builtin(name, call)
+
+
+def _mod(table, consts=None):
+    members = {n: _fn(n, *e) for n, e in table.items()}
+    if consts:
+        members.update(consts)
+    return _native_members(members)
+
+
+def _sortable(vals, fname):
+    has_num = any(isinstance(x, (int, float)) and not isinstance(x, bool) for x in vals)
+    has_str = any(isinstance(x, str) for x in vals)
+    if has_num and has_str:
+        raise EndError("函数 %s 不能混排数字和字符串" % fname)
+    for x in vals:
+        if isinstance(x, bool) or not isinstance(x, (int, float, str)):
+            raise EndError("函数 %s 只支持数字或字符串列表" % fname)
+
+
+def _load_re_module():
+    import re as r
+
+    def _rx(e):
+        raise EndError("正则错误（%s）" % e)
+
+    def m2map(m):
+        if m is None:
+            return None
+        return {"matched": m.group(0), "groups": list(m.groups()),
+                "start": m.start(), "end": m.end()}
+
+    def match(pattern, text):
+        try:
+            return m2map(r.match(pattern, text))
+        except r.error as e:
+            _rx(e)
+
+    def search(pattern, text):
+        try:
+            return m2map(r.search(pattern, text))
+        except r.error as e:
+            _rx(e)
+
+    def fullmatch(pattern, text):
+        try:
+            return m2map(r.fullmatch(pattern, text))
+        except r.error as e:
+            _rx(e)
+
+    def findall(pattern, text):
+        try:
+            return [x if isinstance(x, str) else list(x)
+                    for x in r.findall(pattern, text)]
+        except r.error as e:
+            _rx(e)
+
+    def sub(pattern, repl, text, count=0):
+        try:
+            return r.sub(pattern, repl, text, count=count)
+        except r.error as e:
+            _rx(e)
+
+    def split(pattern, text, maxsplit=0):
+        try:
+            return r.split(pattern, text, maxsplit=maxsplit)
+        except r.error as e:
+            _rx(e)
+
+    return _mod({
+        "match": (match, [("pattern", "str"), ("text", "str")]),
+        "search": (search, [("pattern", "str"), ("text", "str")]),
+        "fullmatch": (fullmatch, [("pattern", "str"), ("text", "str")]),
+        "findall": (findall, [("pattern", "str"), ("text", "str")]),
+        "sub": (sub, [("pattern", "str"), ("repl", "str"), ("text", "str"), ("count", "int?")]),
+        "split": (split, [("pattern", "str"), ("text", "str"), ("maxsplit", "int?")]),
+        "escape": (r.escape, [("s", "str")]),
+    })
+
+
+def _load_datetime_module():
+    import datetime as dtm
+
+    def _base(ts):
+        if ts is None:
+            return dtm.datetime.now()
+        return dtm.datetime.fromtimestamp(_narg(ts, "parts"))
+
+    def parts(ts=None):
+        t = _base(ts)
+        return {"year": t.year, "month": t.month, "day": t.day,
+                "hour": t.hour, "minute": t.minute, "second": t.second,
+                "microsecond": t.microsecond, "weekday": t.isoweekday(),
+                "timestamp": t.timestamp()}
+
+    def iso(ts=None):
+        return _base(ts).strftime("%Y-%m-%d %H:%M:%S")
+
+    def _pdate(s, fname):
+        try:
+            return dtm.datetime.strptime(_sarg(s, fname), "%Y-%m-%d")
+        except ValueError:
+            raise EndError("%s：日期格式应为 YYYY-MM-DD，收到 %s" % (fname, s))
+
+    def add_days(datestr, n):
+        return (_pdate(datestr, "add_days") + dtm.timedelta(days=_iarg(n, "add_days"))).strftime("%Y-%m-%d")
+
+    def diff_days(a, b):
+        return (_pdate(b, "diff_days") - _pdate(a, "diff_days")).days
+
+    def weekday(datestr):
+        return _pdate(datestr, "weekday").isoweekday()
+
+    def add(datestr, seconds=0, minutes=0, hours=0, days=0):
+        t = _pdate(datestr, "add")
+        t += dtm.timedelta(days=_iarg(days, "add"), hours=_iarg(hours, "add"),
+                           minutes=_iarg(minutes, "add"), seconds=_iarg(seconds, "add"))
+        return t.strftime("%Y-%m-%d %H:%M:%S")
+
+    return _mod({
+        "parts": (parts, [("ts", "num?")]),
+        "iso": (iso, [("ts", "num?")]),
+        "add_days": (add_days, [("date", "str"), ("n", "int")]),
+        "diff_days": (diff_days, [("a", "str"), ("b", "str")]),
+        "weekday": (weekday, [("date", "str")]),
+        "add": (add, [("date", "str"), ("seconds", "int?"), ("minutes", "int?"),
+                      ("hours", "int?"), ("days", "int?")]),
+    })
+
+
+def _load_collections_module():
+    def _key(x):
+        try:
+            hash(x)
+            return x
+        except TypeError:
+            return fmt(x)
+
+    def counter(lst):
+        out = {}
+        for x in _larg(lst, "counter"):
+            k = _key(x)
+            out[k] = out.get(k, 0) + 1
+        return out
+
+    def most_common(lst, n=None):
+        c = counter(lst)
+        items = sorted(c.items(), key=lambda kv: kv[1], reverse=True)
+        if n is not None:
+            items = items[:_iarg(n, "most_common")]
+        return [[k, v] for k, v in items]
+
+    return _mod({
+        "counter": (counter, [("lst", "list")]),
+        "most_common": (most_common, [("lst", "list"), ("n", "int?")]),
+    })
+
+
+def _load_itertools_module():
+    import itertools as it
+
+    def product(*seqs):
+        seqs = [_larg(s, "product") for s in seqs]
+        return [list(t) for t in it.product(*seqs)]
+
+    def permutations(seq, r=None):
+        n = len(seq) if r is None else _iarg(r, "permutations")
+        return [list(t) for t in it.permutations(_larg(seq, "permutations"), n)]
+
+    def combinations(seq, r):
+        return [list(t) for t in it.combinations(_larg(seq, "combinations"), _iarg(r, "combinations"))]
+
+    def chain(*seqs):
+        out = []
+        for s in seqs:
+            out.extend(_larg(s, "chain"))
+        return out
+
+    def accumulate(seq):
+        total = 0
+        out = []
+        for x in _nums(seq, "accumulate"):
+            total += x
+            out.append(total)
+        return out
+
+    def repeat(item, n):
+        n = _iarg(n, "repeat")
+        if n < 0:
+            raise EndError("repeat 的次数不能是负数")
+        return [item] * n
+
+    def islice(seq, start=0, stop=None, step=1):
+        seq = _larg(seq, "islice")
+        s = _iarg(start, "islice")
+        e = None if stop is None else _iarg(stop, "islice")
+        st = _iarg(step, "islice")
+        if st <= 0:
+            raise EndError("islice 的步长必须大于 0")
+        return list(it.islice(seq, s, e, st))
+
+    def pairwise(seq):
+        seq = _larg(seq, "pairwise")
+        return [[a, b] for a, b in zip(seq, seq[1:])]
+
+    def zip_longest(*seqs, fill=None):
+        seqs = [_larg(s, "zip_longest") for s in seqs]
+        if not seqs:
+            return []
+        mx = max(len(s) for s in seqs)
+        out = []
+        for i in range(mx):
+            out.append([(s[i] if i < len(s) else fill) for s in seqs])
+        return out
+
+    return _mod({
+        "product": (product, None),
+        "permutations": (permutations, [("seq", "list"), ("r", "int?")]),
+        "combinations": (combinations, [("seq", "list"), ("r", "int")]),
+        "chain": (chain, None),
+        "accumulate": (accumulate, [("seq", "list")]),
+        "repeat": (repeat, [("item", "any"), ("n", "int")]),
+        "islice": (islice, [("seq", "list"), ("start", "int?"), ("stop", "int?"), ("step", "int?")]),
+        "pairwise": (pairwise, [("seq", "list")]),
+        "zip_longest": (zip_longest, None),
+    })
+
+
+def _load_secrets_module():
+    import secrets as sc
+
+    def choice(lst):
+        lst = _larg(lst, "choice")
+        if not lst:
+            raise EndError("choice 不能从空列表里选")
+        return sc.choice(lst)
+
+    def randbelow(n):
+        n = _iarg(n, "randbelow")
+        if n <= 0:
+            raise EndError("randbelow 需要正整数")
+        return sc.randbelow(n)
+
+    return _mod({
+        "token_hex": (lambda n=16: sc.token_hex(_iarg(n, "token_hex")), [("n", "int?")]),
+        "token_url": (lambda n=16: sc.token_urlsafe(_iarg(n, "token_url")), [("n", "int?")]),
+        "randbelow": (randbelow, [("n", "int")]),
+        "choice": (choice, [("lst", "list")]),
+        "compare": (lambda a, b: sc.compare_digest(str(a), str(b)), [("a", "any"), ("b", "any")]),
+    })
+
+
+def _load_hashlib_module():
+    import hashlib as hl
+
+    def digest(text, algo="sha256"):
+        try:
+            return hl.new(_sarg(algo, "digest"),
+                          _sarg(text, "digest").encode("utf-8")).hexdigest()
+        except ValueError:
+            raise EndError("digest：未知算法 %r（可用：%s）"
+                           % (algo, ", ".join(sorted(hl.algorithms_available))))
+
+    def digest_file(path, algo="sha256"):
+        h = None
+        try:
+            h = hl.new(_sarg(algo, "digest_file"))
+            with open(_sarg(path, "digest_file"), "rb") as f:
+                for chunk in iter(lambda: f.read(65536), b""):
+                    h.update(chunk)
+        except ValueError:
+            raise EndError("digest_file：未知算法 %r" % algo)
+        except OSError as e:
+            raise EndError("digest_file：%s" % e)
+        return h.hexdigest()
+
+    return _mod({
+        "digest": (digest, [("text", "str"), ("algo", "str?")]),
+        "digest_file": (digest_file, [("path", "str"), ("algo", "str?")]),
+    }, {"algorithms": sorted(hl.algorithms_guaranteed)})
+
+
+def _load_base64_module():
+    import base64 as b64
+
+    def encode(s):
+        return b64.b64encode(_sarg(s, "encode").encode("utf-8")).decode("ascii")
+
+    def decode(s):
+        try:
+            return b64.b64decode(_sarg(s, "decode")).decode("utf-8")
+        except Exception:
+            raise EndError("decode：不是有效的 base64 文本")
+
+    def url_encode(s):
+        return b64.urlsafe_b64encode(_sarg(s, "url_encode").encode("utf-8")).decode("ascii")
+
+    def url_decode(s):
+        try:
+            return b64.urlsafe_b64decode(_sarg(s, "url_decode")).decode("utf-8")
+        except Exception:
+            raise EndError("url_decode：不是有效的 base64url 文本")
+
+    def b32_encode(s):
+        return b64.b32encode(_sarg(s, "b32_encode").encode("utf-8")).decode("ascii")
+
+    def b32_decode(s):
+        try:
+            return b64.b32decode(_sarg(s, "b32_decode")).decode("utf-8")
+        except Exception:
+            raise EndError("b32_decode：不是有效的 base32 文本")
+
+    return _mod({
+        "encode": (encode, [("s", "str")]),
+        "decode": (decode, [("s", "str")]),
+        "url_encode": (url_encode, [("s", "str")]),
+        "url_decode": (url_decode, [("s", "str")]),
+        "b32_encode": (b32_encode, [("s", "str")]),
+        "b32_decode": (b32_decode, [("s", "str")]),
+    })
+
+
+def _load_hex_module():
+    def hex_encode(s):
+        return _sarg(s, "hex_encode").encode("utf-8").hex()
+
+    def hex_decode(s):
+        try:
+            return bytes.fromhex(_sarg(s, "hex_decode")).decode("utf-8")
+        except ValueError:
+            raise EndError("hex_decode：不是有效的十六进制文本")
+
+    def to_hex(n):
+        n = _iarg(n, "to_hex")
+        if n < 0:
+            raise EndError("to_hex 不接受负数")
+        return hex(n)
+
+    def from_hex(s):
+        try:
+            return int(_sarg(s, "from_hex"), 16)
+        except ValueError:
+            raise EndError("from_hex：不是有效的十六进制文本")
+
+    def to_bin(n):
+        n = _iarg(n, "to_bin")
+        if n < 0:
+            raise EndError("to_bin 不接受负数")
+        return bin(n)
+
+    def from_bin(s):
+        try:
+            return int(_sarg(s, "from_bin"), 2)
+        except ValueError:
+            raise EndError("from_bin：不是有效的二进制文本")
+
+    def b36_encode(n):
+        n = _iarg(n, "b36_encode")
+        if n < 0:
+            raise EndError("b36_encode 不接受负数")
+        digits = "0123456789abcdefghijklmnopqrstuvwxyz"
+        out = ""
+        while True:
+            out = digits[n % 36] + out
+            n //= 36
+            if n == 0:
+                return out or "0"
+
+    def b36_decode(s):
+        try:
+            return int(_sarg(s, "b36_decode"), 36)
+        except ValueError:
+            raise EndError("b36_decode：不是有效的 36 进制文本")
+
+    return _mod({
+        "hex_encode": (hex_encode, [("s", "str")]),
+        "hex_decode": (hex_decode, [("s", "str")]),
+        "to_hex": (to_hex, [("n", "int")]),
+        "from_hex": (from_hex, [("s", "str")]),
+        "to_bin": (to_bin, [("n", "int")]),
+        "from_bin": (from_bin, [("s", "str")]),
+        "b36_encode": (b36_encode, [("n", "int")]),
+        "b36_decode": (b36_decode, [("s", "str")]),
+    })
+
+
+def _load_uuid_module():
+    import uuid as uu
+
+    def parse(s):
+        try:
+            d = uu.UUID(_sarg(s, "parse"))
+        except (ValueError, AttributeError, TypeError):
+            raise EndError("parse：不是有效的 UUID")
+        return {"version": d.version, "hex": d.hex, "urn": d.urn}
+
+    def is_valid(s):
+        try:
+            uu.UUID(_sarg(s, "is_valid"))
+            return True
+        except (ValueError, AttributeError, TypeError):
+            return False
+
+    return _mod({
+        "new4": (lambda: str(uu.uuid4()), []),
+        "parse": (parse, [("s", "str")]),
+        "is_valid": (is_valid, [("s", "str")]),
+    }, {"nil": "00000000-0000-0000-0000-000000000000"})
+
+
+def _load_zlib_module():
+    import zlib as zl
+    import base64 as b64
+
+    def compress(text):
+        return b64.b64encode(zl.compress(_sarg(text, "compress").encode("utf-8"))).decode("ascii")
+
+    def decompress(s):
+        try:
+            return zl.decompress(b64.b64decode(_sarg(s, "decompress"))).decode("utf-8")
+        except Exception:
+            raise EndError("decompress：数据无效（应传 compress 返回的文本）")
+
+    return _mod({
+        "compress": (compress, [("text", "str")]),
+        "decompress": (decompress, [("s", "str")]),
+        "crc32": (lambda s: zl.crc32(_sarg(s, "crc32").encode("utf-8")), [("s", "str")]),
+        "adler32": (lambda s: zl.adler32(_sarg(s, "adler32").encode("utf-8")), [("s", "str")]),
+    })
+
+
+def _load_csv_module():
+    import csv as c
+    import io as _io
+
+    def rows(text):
+        return list(c.reader(_io.StringIO(_sarg(text, "rows"))))
+
+    def parse(text):
+        rs = rows(text)
+        if not rs:
+            return []
+        head = rs[0]
+        return [dict(zip(head, r)) for r in rs[1:]]
+
+    def _cell(v):
+        return "" if v is None else (v if isinstance(v, str) else fmt(v))
+
+    def dumps(table):
+        table = _larg(table, "dumps")
+        if not table:
+            return ""
+        head = list(table[0].keys())
+        buf = _io.StringIO()
+        w = c.writer(buf)
+        w.writerow(head)
+        for row in table:
+            if not isinstance(row, dict):
+                raise EndError("dumps：每行都需要是 map")
+            w.writerow([_cell(row.get(k)) for k in head])
+        return buf.getvalue()
+
+    def write(path, table):
+        try:
+            with open(_sarg(path, "write"), "w", newline="", encoding="utf-8") as f:
+                f.write(dumps(table))
+        except OSError as e:
+            raise EndError("write：%s" % e)
+        return True
+
+    def read(path):
+        try:
+            with open(_sarg(path, "read"), "r", encoding="utf-8") as f:
+                return parse(f.read())
+        except OSError as e:
+            raise EndError("read：%s" % e)
+
+    return _mod({
+        "rows": (rows, [("text", "str")]),
+        "parse": (parse, [("text", "str")]),
+        "dumps": (dumps, [("table", "list")]),
+        "write": (write, [("path", "str"), ("table", "list")]),
+        "read": (read, [("path", "str")]),
+    })
+
+
+def _load_textwrap_module():
+    import textwrap as tw
+
+    return _mod({
+        "wrap": (lambda s, width=70: tw.wrap(_sarg(s, "wrap"), width=_iarg(width, "wrap")),
+                 [("s", "str"), ("width", "int?")]),
+        "fill": (lambda s, width=70: tw.fill(_sarg(s, "fill"), width=_iarg(width, "fill")),
+                 [("s", "str"), ("width", "int?")]),
+        "shorten": (lambda s, width=70: tw.shorten(_sarg(s, "shorten"), width=_iarg(width, "shorten"),
+                                                   placeholder="..."),
+                    [("s", "str"), ("width", "int?")]),
+        "dedent": (lambda s: tw.dedent(_sarg(s, "dedent")), [("s", "str")]),
+        "indent": (lambda s, prefix="    ": tw.indent(_sarg(s, "indent"), _sarg(prefix, "indent")),
+                   [("s", "str"), ("prefix", "str?")]),
+    })
+
+
+def _load_difflib_module():
+    import difflib as dl
+
+    def close_matches(word, possibilities, n=3, cutoff=0.6):
+        return dl.get_close_matches(_sarg(word, "close_matches"),
+                                    [_sarg(p, "close_matches") for p in _larg(possibilities, "close_matches")],
+                                    n=_iarg(n, "close_matches"), cutoff=_narg(cutoff, "close_matches"))
+
+    return _mod({
+        "ratio": (lambda a, b: dl.SequenceMatcher(None, _sarg(a, "ratio"), _sarg(b, "ratio")).ratio(),
+                  [("a", "str"), ("b", "str")]),
+        "close_matches": (close_matches, [("word", "str"), ("possibilities", "list"),
+                                          ("n", "int?"), ("cutoff", "num?")]),
+    })
+
+
+def _load_unicodedata_module():
+    import unicodedata as ud
+
+    def name_(ch):
+        ch = _sarg(ch, "name")
+        if len(ch) != 1:
+            raise EndError("name 需要单个字符")
+        try:
+            return ud.name(ch)
+        except ValueError:
+            raise EndError("name：字符 %r 没有正式名称" % ch)
+
+    def category(ch):
+        ch = _sarg(ch, "category")
+        if len(ch) != 1:
+            raise EndError("category 需要单个字符")
+        return ud.category(ch)
+
+    def normalize(form, s):
+        return ud.normalize(_sarg(form, "normalize"), _sarg(s, "normalize"))
+
+    def eaw(ch):
+        ch = _sarg(ch, "east_asian_width")
+        if len(ch) != 1:
+            raise EndError("east_asian_width 需要单个字符")
+        return ud.east_asian_width(ch)
+
+    return _mod({
+        "name": (name_, [("ch", "str")]),
+        "category": (category, [("ch", "str")]),
+        "normalize": (normalize, [("form", "str"), ("s", "str")]),
+        "east_asian_width": (eaw, [("ch", "str")]),
+    })
+
+
+def _load_calendar_module():
+    import calendar as cal
+
+    def days_in_month(y, m):
+        y, m = _iarg(y, "days_in_month"), _iarg(m, "days_in_month")
+        if not 1 <= m <= 12:
+            raise EndError("days_in_month：月份应在 1~12")
+        return cal.monthrange(y, m)[1]
+
+    def weekday(y, m, d):
+        return cal.weekday(_iarg(y, "weekday"), _iarg(m, "weekday"), _iarg(d, "weekday")) + 1
+
+    def month_name(m):
+        m = _iarg(m, "month_name")
+        if not 1 <= m <= 12:
+            raise EndError("month_name：月份应在 1~12")
+        return cal.month_name[m]
+
+    def month_matrix(y, m):
+        y, m = _iarg(y, "month_matrix"), _iarg(m, "month_matrix")
+        if not 1 <= m <= 12:
+            raise EndError("month_matrix：月份应在 1~12")
+        return cal.monthcalendar(y, m)
+
+    return _mod({
+        "is_leap": (lambda y: cal.isleap(_iarg(y, "is_leap")), [("y", "int")]),
+        "days_in_month": (days_in_month, [("y", "int"), ("m", "int")]),
+        "weekday": (weekday, [("y", "int"), ("m", "int"), ("d", "int")]),
+        "month_name": (month_name, [("m", "int")]),
+        "month_matrix": (month_matrix, [("y", "int"), ("m", "int")]),
+    }, {"months": list(cal.month_name[1:]), "weekdays": list(cal.day_name)})
+
+
+def _load_path_module():
+    import os as o
+
+    def walk(root):
+        root = _sarg(root, "walk")
+        if not o.path.isdir(root):
+            raise EndError("walk：%s 不是目录" % root)
+        files = []
+        for dirpath, _dirs, names in o.walk(root):
+            for n in names:
+                files.append(o.path.join(dirpath, n))
+        return sorted(files)
+
+    return _mod({
+        "home": (lambda: o.path.expanduser("~"), []),
+        "expanduser": (lambda p: o.path.expanduser(_sarg(p, "expanduser")), [("p", "str")]),
+        "parent": (lambda p: o.path.dirname(_sarg(p, "parent")), [("p", "str")]),
+        "stem": (lambda p: o.path.basename(o.path.splitext(_sarg(p, "stem"))[0]), [("p", "str")]),
+        "suffix": (lambda p: o.path.splitext(_sarg(p, "suffix"))[1], [("p", "str")]),
+        "walk": (walk, [("root", "str")]),
+        "absolute": (lambda p: o.path.abspath(_sarg(p, "absolute")), [("p", "str")]),
+        "is_absolute": (lambda p: o.path.isabs(_sarg(p, "is_absolute")), [("p", "str")]),
+        "normalize": (lambda p: o.path.normpath(_sarg(p, "normalize")), [("p", "str")]),
+    })
+
+
+def _load_shutil_module():
+    import shutil as sh
+
+    def copy(src, dst):
+        try:
+            return sh.copy(_sarg(src, "copy"), _sarg(dst, "copy"))
+        except OSError as e:
+            raise EndError("copy：%s" % e)
+
+    def move(src, dst):
+        try:
+            return sh.move(_sarg(src, "move"), _sarg(dst, "move"))
+        except OSError as e:
+            raise EndError("move：%s" % e)
+
+    def disk_usage(path):
+        try:
+            t, u, fr = sh.disk_usage(_sarg(path, "disk_usage"))
+        except OSError as e:
+            raise EndError("disk_usage：%s" % e)
+        return {"total": t, "used": u, "free": fr}
+
+    return _mod({
+        "copy": (copy, [("src", "str"), ("dst", "str")]),
+        "move": (move, [("src", "str"), ("dst", "str")]),
+        "disk_usage": (disk_usage, [("path", "str")]),
+        "which": (lambda cmd: (sh.which(_sarg(cmd, "which")) or None), [("cmd", "str")]),
+    })
+
+
+def _load_tempfile_module():
+    import tempfile as tf
+
+    def tmp_file():
+        f = tf.NamedTemporaryFile(delete=False)
+        f.close()
+        return f.name
+
+    return _mod({
+        "tmp_file": (tmp_file, []),
+        "tmp_dir": (lambda: tf.mkdtemp(), []),
+    }, {"dir": tf.gettempdir()})
+
+
+def _load_glob_module():
+    import glob as g
+    return _mod({
+        "find": (lambda pattern: sorted(g.glob(_sarg(pattern, "find"))), [("pattern", "str")]),
+    })
+
+
+def _load_fnmatch_module():
+    import fnmatch as fm
+    return _mod({
+        "match": (lambda name, pattern: fm.fnmatch(_sarg(name, "match"), _sarg(pattern, "match")),
+                  [("name", "str"), ("pattern", "str")]),
+    })
+
+
+def _load_heapq_module():
+    import heapq as hq
+
+    def nlargest(n, lst):
+        vals = _larg(lst, "nlargest")[:]
+        _sortable(vals, "nlargest")
+        return hq.nlargest(_iarg(n, "nlargest"), vals)
+
+    def nsmallest(n, lst):
+        vals = _larg(lst, "nsmallest")[:]
+        _sortable(vals, "nsmallest")
+        return hq.nsmallest(_iarg(n, "nsmallest"), vals)
+
+    return _mod({
+        "nlargest": (nlargest, [("n", "int"), ("lst", "list")]),
+        "nsmallest": (nsmallest, [("n", "int"), ("lst", "list")]),
+    })
+
+
+def _load_bisect_module():
+    import bisect as bs
+
+    def find(lst, x):
+        vals = _nums(lst, "find")
+        return bs.bisect_left(vals, _narg(x, "find"))
+
+    def insert(lst, x):
+        lst = _larg(lst, "insert")
+        _sortable(lst, "insert")
+        bs.insort(lst, _narg(x, "insert"))
+        return lst
+
+    return _mod({
+        "find": (find, [("lst", "list"), ("x", "num")]),
+        "insert": (insert, [("lst", "list"), ("x", "num")]),
+    })
+
+
+def _load_copy_module():
+    import copy as cp
+
+    def deepcopy(v):
+        try:
+            return cp.deepcopy(v)
+        except Exception:
+            raise EndError("deepcopy：该类型不支持深拷贝")
+
+    return _mod({
+        "deepcopy": (deepcopy, [("v", "any")]),
+        "shallow": (lambda v: cp.copy(v) if isinstance(v, (list, dict)) else v, [("v", "any")]),
+    })
+
+
+def _load_sys_module():
+    import sys as s
+
+    def exit_(code=0):
+        raise SystemExit(_iarg(code, "exit"))
+
+    return _mod({
+        "exit": (exit_, [("code", "int?")]),
+    }, {
+        "argv": [str(a) for a in s.argv[1:]],
+        "platform": s.platform,
+        "version": s.version,
+        "maxsize": s.maxsize,
+        "executable": s.executable or "",
+        "prefix": s.prefix or "",
+    })
+
+
+def _load_platform_module():
+    import platform as p
+    return _mod({
+        "system": (p.system, []),
+        "release": (p.release, []),
+        "machine": (p.machine, []),
+        "node": (p.node, []),
+        "processor": (p.processor, []),
+        "python_version": (p.python_version, []),
+    })
+
+
+def _load_socket_module():
+    import socket as sk
+
+    def lookup(host):
+        try:
+            return sk.gethostbyname(_sarg(host, "lookup"))
+        except OSError as e:
+            raise EndError("lookup：域名解析失败（%s）" % e)
+
+    return _mod({
+        "hostname": (sk.gethostname, []),
+        "lookup": (lookup, [("host", "str")]),
+    })
+
+
+def _load_url_module():
+    import urllib.parse as up
+    import urllib.request as ureq
+
+    def encode_query(m):
+        if not isinstance(m, dict):
+            raise EndError("encode_query 需要 map，但收到 %s" % type_name(m))
+        return up.urlencode({str(k): str(v) for k, v in m.items()})
+
+    def parse_query(s):
+        parsed = up.parse_qs(_sarg(s, "parse_query"), keep_blank_values=True)
+        return {k: (v[0] if len(v) == 1 else v) for k, v in parsed.items()}
+
+    def open_text(url, timeout=10):
+        url = _sarg(url, "open_text")
+        if not (url.startswith("http://") or url.startswith("https://")):
+            raise EndError("open_text：只支持 http/https 地址")
+        try:
+            with ureq.urlopen(url, timeout=_narg(timeout, "open_text")) as resp:
+                return resp.read().decode("utf-8", "replace")
+        except OSError as e:
+            raise EndError("open_text：请求失败（%s）" % e)
+
+    return _mod({
+        "quote": (lambda s, safe="": up.quote(_sarg(s, "quote"), safe=_sarg(safe, "quote")),
+                  [("s", "str"), ("safe", "str?")]),
+        "unquote": (lambda s: up.unquote(_sarg(s, "unquote")), [("s", "str")]),
+        "encode_query": (encode_query, [("m", "map")]),
+        "parse_query": (parse_query, [("s", "str")]),
+        "open_text": (open_text, [("url", "str"), ("timeout", "num?")]),
+        "join": (lambda base, path: up.urljoin(_sarg(base, "join"), _sarg(path, "join")),
+                 [("base", "str"), ("path", "str")]),
+    })
+
+
+def _load_xml_module():
+    import xml.etree.ElementTree as ET
+
+    def _node(el):
+        return {"tag": el.tag, "attrs": dict(el.attrib),
+                "text": (el.text or "").strip(),
+                "children": [_node(c) for c in el]}
+
+    def parse(text):
+        try:
+            return _node(ET.fromstring(_sarg(text, "parse")))
+        except ET.ParseError as e:
+            raise EndError("parse：XML 格式错误（%s）" % e)
+
+    def parse_file(path):
+        try:
+            return _node(ET.parse(_sarg(path, "parse_file")).getroot())
+        except ET.ParseError as e:
+            raise EndError("parse_file：XML 格式错误（%s）" % e)
+        except OSError as e:
+            raise EndError("parse_file：%s" % e)
+
+    return _mod({
+        "parse": (parse, [("text", "str")]),
+        "parse_file": (parse_file, [("path", "str")]),
+    })
+
+
+def _load_html_module():
+    import html as h
+    return _mod({
+        "escape": (lambda s: h.escape(_sarg(s, "escape")), [("s", "str")]),
+        "unescape": (lambda s: h.unescape(_sarg(s, "unescape")), [("s", "str")]),
+    })
+
+
+def _load_ipaddress_module():
+    import ipaddress as ip
+
+    def parse(s):
+        try:
+            a = ip.ip_address(_sarg(s, "parse"))
+        except ValueError:
+            raise EndError("parse：不是有效的 IP 地址")
+        return {"address": str(a), "version": a.version,
+                "is_private": a.is_private, "is_loopback": a.is_loopback,
+                "is_multicast": a.is_multicast, "is_global": a.is_global}
+
+    def is_valid(s):
+        try:
+            ip.ip_address(_sarg(s, "is_valid"))
+            return True
+        except ValueError:
+            return False
+
+    return _mod({
+        "parse": (parse, [("s", "str")]),
+        "is_valid": (is_valid, [("s", "str")]),
+    })
+
+
+class EndDB:
+    """sqlite 连接对象：db.exec(...) / db.query(...) / db.close()。"""
+    __slots__ = ("conn", "path", "methods")
+
+    def __init__(self, conn, path):
+        self.conn = conn
+        self.path = path
+        self.methods = {
+            "exec": Builtin("exec", self._exec),
+            "query": Builtin("query", self._query),
+            "close": Builtin("close", self._close),
+        }
+
+    def _exec(self, sql, *params):
+        try:
+            cur = self.conn.execute(str(sql), params)
+            self.conn.commit()
+            return cur.rowcount if cur.rowcount >= 0 else True
+        except Exception as e:
+            raise EndError("exec：%s" % e)
+
+    def _query(self, sql, *params):
+        try:
+            cur = self.conn.execute(str(sql), params)
+            cols = [d[0] for d in cur.description] if cur.description else []
+            rows = [dict(zip(cols, row)) for row in cur.fetchall()]
+            self.conn.commit()
+            return rows
+        except Exception as e:
+            raise EndError("query：%s" % e)
+
+    def _close(self):
+        self.conn.close()
+        return True
+
+
+def _load_sqlite_module():
+    import sqlite3 as sq
+
+    def connect(path):
+        try:
+            return EndDB(sq.connect(_sarg(path, "connect")), _sarg(path, "connect"))
+        except Exception as e:
+            raise EndError("connect：%s" % e)
+
+    return _mod({"connect": (connect, [("path", "str")])})
+
+
+def _load_zipfile_module():
+    import zipfile as zf
+    import os as o
+
+    def list_(path):
+        try:
+            with zf.ZipFile(_sarg(path, "list")) as z:
+                return z.namelist()
+        except (OSError, zf.BadZipFile) as e:
+            raise EndError("list：%s" % e)
+
+    def add(zippath, file):
+        zp, fp = _sarg(zippath, "add"), _sarg(file, "add")
+        if not o.path.isfile(fp):
+            raise EndError("add：找不到文件 %s" % fp)
+        mode = "a" if o.path.isfile(zp) else "w"
+        try:
+            with zf.ZipFile(zp, mode) as z:
+                z.write(fp, arcname=o.path.basename(fp))
+                return z.namelist()
+        except (OSError, zf.BadZipFile) as e:
+            raise EndError("add：%s" % e)
+
+    def extract_all(zippath, dest):
+        try:
+            with zf.ZipFile(_sarg(zippath, "extract_all")) as z:
+                z.extractall(_sarg(dest, "extract_all"))
+        except (OSError, zf.BadZipFile) as e:
+            raise EndError("extract_all：%s" % e)
+        return True
+
+    return _mod({
+        "list": (list_, [("path", "str")]),
+        "add": (add, [("zippath", "str"), ("file", "str")]),
+        "extract_all": (extract_all, [("zippath", "str"), ("dest", "str")]),
+    })
+
+
+def _load_process_module():
+    import subprocess as sp
+
+    def run(cmd, args=None, timeout=30):
+        shell = isinstance(cmd, str) and args is None
+        if isinstance(cmd, list):
+            parts = [str(x) for x in cmd]
+        elif args is not None:
+            parts = [str(cmd)] + [str(a) for a in _larg(args, "run")]
+        else:
+            parts = str(cmd)
+        try:
+            p = sp.run(parts, capture_output=True, text=True, encoding="utf-8",
+                       errors="replace", timeout=_narg(timeout, "run"), shell=shell)
+        except sp.TimeoutExpired:
+            raise EndError("run：命令超时（%s 秒）" % timeout)
+        except OSError as e:
+            raise EndError("run：%s" % e)
+        return {"code": p.returncode, "stdout": p.stdout, "stderr": p.stderr,
+                "ok": p.returncode == 0}
+
+    return _mod({
+        "run": (run, [("cmd", "any"), ("args", "list?"), ("timeout", "num?")]),
+    })
+
+
+_LOG_STATE = {"file": None}
+
+
+def _load_log_module():
+    import datetime as dtm
+
+    def set_file(path):
+        _LOG_STATE["file"] = _sarg(path, "set_file")
+        return True
+
+    def _write(level, msg):
+        ts = dtm.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        line = "[%s %s] %s" % (level.upper(), ts, msg if isinstance(msg, str) else fmt(msg))
+        if _LOG_STATE["file"]:
+            try:
+                with open(_LOG_STATE["file"], "a", encoding="utf-8") as f:
+                    f.write(line + "\n")
+            except OSError as e:
+                raise EndError("log：%s" % e)
+        sys.stdout.write(line + "\n")
+        return None
+
+    return _mod({
+        "set_file": (set_file, [("path", "str")]),
+        "clear_file": (lambda: (_LOG_STATE.__setitem__("file", None) or True), []),
+        "info": (lambda msg: _write("info", msg), [("msg", "any")]),
+        "warn": (lambda msg: _write("warn", msg), [("msg", "any")]),
+        "error": (lambda msg: _write("error", msg), [("msg", "any")]),
+        "debug": (lambda msg: _write("debug", msg), [("msg", "any")]),
+    })
+
+
+def _load_colorsys_module():
+    import colorsys as cs
+
+    def hsv_to_rgb(h, s, v):
+        h, s, v = _narg(h, "hsv_to_rgb"), _narg(s, "hsv_to_rgb"), _narg(v, "hsv_to_rgb")
+        r, g, b = cs.hsv_to_rgb(h % 1, min(max(s, 0), 1), min(max(v, 0), 1))
+        return [round(r * 255), round(g * 255), round(b * 255)]
+
+    def rgb_to_hsv(r, g, b):
+        r, g, b = (_narg(x, "rgb_to_hsv") / 255 for x in (r, g, b))
+        return list(cs.rgb_to_hsv(r, g, b))
+
+    def hls_to_rgb(h, l, s):
+        h, l, s = _narg(h, "hls_to_rgb"), _narg(l, "hls_to_rgb"), _narg(s, "hls_to_rgb")
+        r, g, b = cs.hls_to_rgb(h % 1, min(max(l, 0), 1), min(max(s, 0), 1))
+        return [round(r * 255), round(g * 255), round(b * 255)]
+
+    def rgb_to_hls(r, g, b):
+        r, g, b = (_narg(x, "rgb_to_hls") / 255 for x in (r, g, b))
+        return list(cs.rgb_to_hls(r, g, b))
+
+    return _mod({
+        "hsv_to_rgb": (hsv_to_rgb, [("h", "num"), ("s", "num"), ("v", "num")]),
+        "rgb_to_hsv": (rgb_to_hsv, [("r", "num"), ("g", "num"), ("b", "num")]),
+        "hls_to_rgb": (hls_to_rgb, [("h", "num"), ("l", "num"), ("s", "num")]),
+        "rgb_to_hls": (rgb_to_hls, [("r", "num"), ("g", "num"), ("b", "num")]),
+    })
+
+
+def _load_webbrowser_module():
+    import webbrowser as wb
+    return _mod({
+        "open": (lambda url: wb.open(_sarg(url, "open")), [("url", "str")]),
+    })
+
+
+def _load_units_module():
+    _LEN = {"mm": 0.001, "cm": 0.01, "m": 1, "km": 1000, "in": 0.0254, "inch": 0.0254,
+            "ft": 0.3048, "mile": 1609.344, "mi": 1609.344}
+    _WGT = {"mg": 0.001, "g": 1, "kg": 1000, "t": 1e6, "lb": 453.59237, "oz": 28.349523125}
+    _DATA = {"b": 1, "kb": 1024, "mb": 1024 ** 2, "gb": 1024 ** 3, "tb": 1024 ** 4}
+
+    def _to_c(v, u):
+        if u == "c":
+            return v
+        if u == "f":
+            return (v - 32) * 5 / 9
+        if u == "k":
+            return v - 273.15
+        return None
+
+    def _from_c(c, u):
+        if u == "c":
+            return c
+        if u == "f":
+            return c * 9 / 5 + 32
+        if u == "k":
+            return c + 273.15
+        return None
+
+    def convert(value, frm, to):
+        value = _narg(value, "convert")
+        frm = _sarg(frm, "convert").strip().lower()
+        to = _sarg(to, "convert").strip().lower()
+        for table in (_LEN, _WGT, _DATA):
+            if frm in table and to in table:
+                return value * table[frm] / table[to]
+        c = _to_c(value, frm)
+        if c is not None:
+            out = _from_c(c, to)
+            if out is not None:
+                return out
+        raise EndError("convert：无法从 %r 换算到 %r（支持长度 mm cm m km in ft mile、"
+                       "重量 mg g kg t lb oz、温度 c f k、数据 b kb mb gb tb）" % (frm, to))
+
+    return _mod({"convert": (convert, [("value", "num"), ("frm", "str"), ("to", "str")])})
+
+
+def _load_roman_module():
+    _ROMAN = [("M", 1000), ("CM", 900), ("D", 500), ("CD", 400), ("C", 100),
+              ("XC", 90), ("L", 50), ("XL", 40), ("X", 10), ("IX", 9),
+              ("V", 5), ("IV", 4), ("I", 1)]
+
+    def to_roman(n):
+        n = _iarg(n, "to_roman")
+        if not 1 <= n <= 3999:
+            raise EndError("to_roman：只支持 1~3999")
+        out = ""
+        for sym, val in _ROMAN:
+            while n >= val:
+                out += sym
+                n -= val
+        return out
+
+    def from_roman(s):
+        s = _sarg(s, "from_roman").upper()
+        vals = dict(_ROMAN)
+        total, i = 0, 0
+        while i < len(s):
+            if i + 1 < len(s) and s[i:i + 2] in vals:
+                total += vals[s[i:i + 2]]
+                i += 2
+            elif s[i] in vals:
+                total += vals[s[i]]
+                i += 1
+            else:
+                raise EndError("from_roman：不是有效的罗马数字")
+        return total
+
+    return _mod({
+        "to_roman": (to_roman, [("n", "int")]),
+        "from_roman": (from_roman, [("s", "str")]),
+    })
+
+
+def _load_slug_module():
+    import re as r
+
+    def slugify(s, sep="-"):
+        sep = _sarg(sep, "slugify")
+        text = _sarg(s, "slugify").lower()
+        text = r.sub(r"[^a-z0-9]+", sep, text)
+        return text.strip(sep) if sep else text
+
+    return _mod({"slugify": (slugify, [("s", "str"), ("sep", "str?")])})
+
+
+def _load_humanize_module():
+    def bytes_(n):
+        n = _narg(n, "bytes")
+        if n < 0:
+            raise EndError("bytes 不接受负数")
+        units = ["B", "KB", "MB", "GB", "TB", "PB"]
+        size = float(n)
+        for i, u in enumerate(units):
+            if size < 1024 or i == len(units) - 1:
+                if u == "B":
+                    return "%d B" % int(size)
+                return "%.1f %s" % (size, u)
+            size /= 1024
+
+    def comma(n):
+        n = _iarg(n, "comma")
+        return "{:,}".format(n)
+
+    def ordinal(n):
+        n = _iarg(n, "ordinal")
+        if 10 <= n % 100 <= 20:
+            suf = "th"
+        else:
+            suf = {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
+        return "%d%s" % (n, suf)
+
+    def percent(part, total, digits=1):
+        part, total = _narg(part, "percent"), _narg(total, "percent")
+        if total == 0:
+            raise EndError("percent：总数不能为 0")
+        return "%.*f%%" % (_iarg(digits, "percent"), part / total * 100)
+
+    return _mod({
+        "bytes": (bytes_, [("n", "num")]),
+        "comma": (comma, [("n", "int")]),
+        "ordinal": (ordinal, [("n", "int")]),
+        "percent": (percent, [("part", "num"), ("total", "num"), ("digits", "int?")]),
+    })
+
+
+_CN_LOW = "零一二三四五六七八九"
+_CN_UP = "零壹贰叁肆伍陆柒捌玖"
+
+
+def _section_cn(n, digits, units, strip_one_ten=False):
+    out = []
+    zero_pending = False
+    started = False
+    for pos in (3, 2, 1, 0):
+        d = (n // 10 ** pos) % 10
+        if d == 0:
+            if started:
+                zero_pending = True
+        else:
+            if zero_pending:
+                out.append(digits[0])
+                zero_pending = False
+            if strip_one_ten and pos == 1 and d == 1 and not out:
+                out.append(units[1])
+            else:
+                out.append(digits[d])
+                if pos:
+                    out.append(units[pos])
+            started = True
+    return "".join(out)
+
+
+def _int_to_cn(n, digits, units, groups, strip_one_ten):
+    if n == 0:
+        return digits[0]
+    gs = []
+    while n > 0:
+        gs.append(n % 10000)
+        n //= 10000
+    if len(gs) > len(groups):
+        raise EndError("数值超出可转换范围")
+    parts = []
+    last = None
+    for gi in range(len(gs) - 1, -1, -1):
+        g = gs[gi]
+        if g == 0:
+            continue
+        prefix = ""
+        if last is not None:
+            if gi < last - 1 or (gi == last - 1 and g < 1000):
+                prefix = digits[0]
+        parts.append(prefix + _section_cn(g, digits, units, strip_one_ten) + groups[gi])
+        last = gi
+    text = "".join(parts)
+    return text.rstrip(digits[0]) or digits[0]
+
+
+def _load_chinese_module():
+    def to_cn(n):
+        return _int_to_cn(_iarg(n, "to_cn"), _CN_LOW, ["", "十", "百", "千"],
+                          ["", "万", "亿", "万亿"], True)
+
+    def to_cn_upper(n):
+        return _int_to_cn(_iarg(n, "to_cn_upper"), _CN_UP, ["", "拾", "佰", "仟"],
+                          ["", "万", "亿", "万亿"], False)
+
+    def money(x):
+        x = _narg(x, "money")
+        if x < 0:
+            raise EndError("money 不接受负数")
+        fen = int(round(x * 100))
+        yuan, rest = divmod(fen, 100)
+        jiao, fenn = divmod(rest, 10)
+        if yuan == 0 and jiao == 0 and fenn == 0:
+            return "零元整"
+        parts = []
+        if yuan > 0:
+            parts.append(_int_to_cn(yuan, _CN_UP, ["", "拾", "佰", "仟"],
+                                    ["", "万", "亿", "万亿"], False) + "元")
+        if jiao == 0 and fenn == 0:
+            parts.append("整")
+        else:
+            if jiao > 0:
+                parts.append(_CN_UP[jiao] + "角")
+            elif yuan > 0 and fenn > 0:
+                parts.append("零")
+            if fenn > 0:
+                parts.append(_CN_UP[fenn] + "分")
+        return "".join(parts)
+
+    return _mod({
+        "to_cn": (to_cn, [("n", "int")]),
+        "to_cn_upper": (to_cn_upper, [("n", "int")]),
+        "money": (money, [("x", "num")]),
+    })
+
+
+def _load_validate_module():
+    import re as r
+
+    def phone(s):
+        return bool(r.fullmatch(r"1[3-9]\d{9}", _sarg(s, "phone")))
+
+    def email(s):
+        return bool(r.fullmatch(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}",
+                                _sarg(s, "email")))
+
+    def luhn(s):
+        s = _sarg(s, "luhn")
+        if not s.isdigit() or len(s) < 2:
+            return False
+        total = 0
+        for i, ch in enumerate(reversed(s)):
+            d = int(ch)
+            if i % 2 == 1:
+                d *= 2
+                if d > 9:
+                    d -= 9
+            total += d
+        return total % 10 == 0
+
+    def idcard(s):
+        s = _sarg(s, "idcard").upper()
+        if not r.fullmatch(r"\d{17}[\dX]", s):
+            return False
+        weights = [7, 9, 10, 5, 8, 4, 2, 1, 6, 3, 7, 9, 10, 5, 8, 4, 2]
+        codes = "10X98765432"
+        total = sum(int(s[i]) * weights[i] for i in range(17))
+        return codes[total % 11] == s[17]
+
+    return _mod({
+        "phone": (phone, [("s", "str")]),
+        "email": (email, [("s", "str")]),
+        "luhn": (luhn, [("s", "str")]),
+        "idcard": (idcard, [("s", "str")]),
+    })
+
+
+def _load_lorem_module():
+    import random as rnd
+    _WORDS = ("lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod "
+              "tempor incididunt ut labore et dolore magna aliqua enim ad minim veniam "
+              "quis nostrud exercitation ullamco laboris nisi aliquip ex ea commodo").split()
+
+    def sentence():
+        n = rnd.randint(8, 14)
+        ws = rnd.choices(_WORDS, k=n)
+        s = " ".join(ws)
+        return s[0].upper() + s[1:] + "."
+
+    def sentences(n):
+        n = _iarg(n, "sentences")
+        if n < 0:
+            raise EndError("sentences 的数量不能是负数")
+        return " ".join(sentence() for _ in range(n))
+
+    def paragraph(n=3):
+        return sentences(_iarg(n, "paragraph"))
+
+    return _mod({
+        "sentence": (lambda: sentence(), []),
+        "sentences": (sentences, [("n", "int")]),
+        "paragraph": (paragraph, [("n", "int?")]),
+    })
+
+
+def _load_fake_module():
+    import random as rnd
+    _EN_FIRST = ["James", "Mary", "John", "Linda", "Mike", "Sarah", "David", "Emma"]
+    _EN_LAST = ["Smith", "Johnson", "Brown", "Taylor", "Clark", "Lewis", "Walker", "Hall"]
+    _CN_SUR = ["王", "李", "张", "刘", "陈", "杨", "赵", "黄", "周", "吴"]
+    _CN_GIVEN = ["伟", "芳", "娜", "敏", "静", "磊", "军", "洋", "勇", "艳"]
+
+    def name(locale="en"):
+        locale = _sarg(locale, "name").lower()
+        if locale in ("cn", "zh", "china"):
+            return rnd.choice(_CN_SUR) + rnd.choice(_CN_GIVEN)
+        if locale in ("en", "us", "english"):
+            return "%s %s" % (rnd.choice(_EN_FIRST), rnd.choice(_EN_LAST))
+        raise EndError("name：locale 只支持 en / cn")
+
+    return _mod({
+        "name": (name, [("locale", "str?")]),
+        "email": (lambda: "%s.%s%d@example.com" % (rnd.choice(_EN_FIRST).lower(),
+                                                   rnd.choice(_EN_LAST).lower(),
+                                                   rnd.randint(1, 999)), []),
+        "phone": (lambda: "1%09d" % rnd.randint(300000000, 999999999), []),
+        "ipv4": (lambda: "%d.%d.%d.%d" % tuple(rnd.randint(1, 254) for _ in range(4)), []),
+    })
+
+
+def _load_markdown_module():
+    import re as r
+    import html as h
+
+    def _inline(s):
+        s = h.escape(s, quote=False)
+        s = r.sub(r"`([^`]+)`", r"<code>\1</code>", s)
+        s = r.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", s)
+        s = r.sub(r"\*([^*]+)\*", r"<em>\1</em>", s)
+        s = r.sub(r"\[([^\]]+)\]\(([^)]+)\)", r'<a href="\2">\1</a>', s)
+        return s
+
+    def to_html(text):
+        lines = _sarg(text, "to_html").replace("\r\n", "\n").replace("\r", "\n").split("\n")
+        out = []
+        para = []
+        code = None
+        code_lines = []
+        list_tag = None
+        list_items = []
+
+        def flush_para():
+            if para:
+                out.append("<p>%s</p>" % _inline(" ".join(para)))
+                para.clear()
+
+        def flush_list():
+            nonlocal list_tag
+            if list_tag:
+                out.append("<%s>%s</%s>" % (list_tag, "".join(list_items), list_tag))
+                list_tag = None
+                list_items.clear()
+
+        for line in lines:
+            stripped = line.strip()
+            if code is not None:
+                if stripped.startswith("```"):
+                    out.append("<pre><code>%s</code></pre>" % h.escape("\n".join(code_lines)))
+                    code = None
+                    code_lines = []
+                else:
+                    code_lines.append(line)
+                continue
+            if stripped.startswith("```"):
+                flush_para()
+                flush_list()
+                code = True
+                continue
+            m = r.match(r"(#{1,6})\s+(.*)", stripped)
+            if m:
+                flush_para()
+                flush_list()
+                out.append("<h%d>%s</h%d>" % (len(m.group(1)), _inline(m.group(2)), len(m.group(1))))
+                continue
+            m = r.match(r"[-*+]\s+(.*)", stripped)
+            if m:
+                flush_para()
+                if list_tag != "ul":
+                    flush_list()
+                    list_tag = "ul"
+                list_items.append("<li>%s</li>" % _inline(m.group(1)))
+                continue
+            m = r.match(r"\d+\.\s+(.*)", stripped)
+            if m:
+                flush_para()
+                if list_tag != "ol":
+                    flush_list()
+                    list_tag = "ol"
+                list_items.append("<li>%s</li>" % _inline(m.group(1)))
+                continue
+            if stripped.startswith(">"):
+                flush_para()
+                flush_list()
+                out.append("<blockquote>%s</blockquote>" % _inline(stripped.lstrip("> ").strip()))
+                continue
+            if r.fullmatch(r"(-{3,}|\*{3,})", stripped):
+                flush_para()
+                flush_list()
+                out.append("<hr>")
+                continue
+            if stripped == "":
+                flush_para()
+                flush_list()
+                continue
+            flush_list()
+            para.append(stripped)
+        if code is not None:
+            out.append("<pre><code>%s</code></pre>" % h.escape("\n".join(code_lines)))
+        flush_para()
+        flush_list()
+        return "\n".join(out)
+
+    return _mod({"to_html": (to_html, [("text", "str")])})
+
+
+def _load_cipher_module():
+    def caesar(s, n):
+        n = _iarg(n, "caesar") % 26
+        out = []
+        for ch in _sarg(s, "caesar"):
+            if "a" <= ch <= "z":
+                out.append(chr((ord(ch) - 97 + n) % 26 + 97))
+            elif "A" <= ch <= "Z":
+                out.append(chr((ord(ch) - 65 + n) % 26 + 65))
+            else:
+                out.append(ch)
+        return "".join(out)
+
+    def rot13(s):
+        return caesar(s, 13)
+
+    def vigenere(s, key, decode=False):
+        key = _sarg(key, "vigenere").lower()
+        if not key.isalpha():
+            raise EndError("vigenere：密钥只能是字母")
+        shifts = [ord(c) - 97 for c in key]
+        out = []
+        i = 0
+        for ch in _sarg(s, "vigenere"):
+            if "a" <= ch <= "z":
+                k = shifts[i % len(shifts)] * (-1 if decode else 1)
+                out.append(chr((ord(ch) - 97 + k) % 26 + 97))
+                i += 1
+            elif "A" <= ch <= "Z":
+                k = shifts[i % len(shifts)] * (-1 if decode else 1)
+                out.append(chr((ord(ch) - 65 + k) % 26 + 65))
+                i += 1
+            else:
+                out.append(ch)
+        return "".join(out)
+
+    return _mod({
+        "caesar": (caesar, [("s", "str"), ("n", "int")]),
+        "rot13": (rot13, [("s", "str")]),
+        "vigenere": (vigenere, [("s", "str"), ("key", "str"), ("decode", "bool?")]),
+    })
+
+
+_MORSE = {
+    "A": ".-", "B": "-...", "C": "-.-.", "D": "-..", "E": ".", "F": "..-.",
+    "G": "--.", "H": "....", "I": "..", "J": ".---", "K": "-.-", "L": ".-..",
+    "M": "--", "N": "-.", "O": "---", "P": ".--.", "Q": "--.-", "R": ".-.",
+    "S": "...", "T": "-", "U": "..-", "V": "...-", "W": ".--", "X": "-..-",
+    "Y": "-.--", "Z": "--..", "0": "-----", "1": ".----", "2": "..---",
+    "3": "...--", "4": "....-", "5": ".....", "6": "-....", "7": "--...",
+    "8": "---..", "9": "----.", ".": ".-.-.-", ",": "--..--", "?": "..--..",
+    "!": "-.-.--", "/": "-..-.", "@": ".--.-.", "-": "-....-",
+}
+
+
+def _load_morse_module():
+    rev = {v: k for k, v in _MORSE.items()}
+
+    def encode(s):
+        words = []
+        for w in _sarg(s, "encode").upper().split():
+            letters = []
+            for ch in w:
+                if ch not in _MORSE:
+                    raise EndError("encode：无法编码字符 %r" % ch)
+                letters.append(_MORSE[ch])
+            words.append(" ".join(letters))
+        return " / ".join(words)
+
+    def decode(s):
+        words = []
+        for w in _sarg(s, "decode").split("/"):
+            letters = []
+            for code in w.split():
+                if code not in rev:
+                    raise EndError("decode：无法解码码字 %r" % code)
+                letters.append(rev[code])
+            words.append("".join(letters))
+        return " ".join(words)
+
+    return _mod({
+        "encode": (encode, [("s", "str")]),
+        "decode": (decode, [("s", "str")]),
+    })
+
+
+def _load_config_module():
+    import configparser as cpr
+    import io as _io
+
+    def parse(text):
+        c = cpr.ConfigParser()
+        c.optionxform = str
+        try:
+            c.read_string(_sarg(text, "parse"))
+        except cpr.Error as e:
+            raise EndError("parse：INI 格式错误（%s）" % e)
+        out = {}
+        if c.defaults():
+            out["DEFAULT"] = dict(c.defaults())
+        for sec in c.sections():
+            out[sec] = dict(c.items(sec))
+        return out
+
+    def write(m):
+        if not isinstance(m, dict):
+            raise EndError("write 需要 map，但收到 %s" % type_name(m))
+        c = cpr.ConfigParser()
+        c.optionxform = str
+        for sec, kv in m.items():
+            if not isinstance(kv, dict):
+                raise EndError("write：每个 section 的值都需要是 map")
+            c[sec if sec != "DEFAULT" else cpr.DEFAULTSECT] = {str(k): str(v) for k, v in kv.items()}
+        buf = _io.StringIO()
+        c.write(buf)
+        return buf.getvalue()
+
+    return _mod({
+        "parse": (parse, [("text", "str")]),
+        "write": (write, [("m", "map")]),
+    })
+
+
+def _load_dotenv_module():
+    def _parse_text(text):
+        out = {}
+        for line in _sarg(text, "parse").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            k = k.strip()
+            v = v.strip()
+            if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":
+                v = v[1:-1]
+            out[k] = v
+        return out
+
+    def load(path):
+        try:
+            with open(_sarg(path, "load"), "r", encoding="utf-8") as f:
+                return _parse_text(f.read())
+        except OSError as e:
+            raise EndError("load：%s" % e)
+
+    return _mod({
+        "parse": (_parse_text, [("text", "str")]),
+        "load": (load, [("path", "str")]),
+    })
+
+
+def _load_toml_module():
+    import tomllib as tl
+    import datetime as dtm
+
+    def _san(v):
+        if isinstance(v, dict):
+            return {k: _san(x) for k, x in v.items()}
+        if isinstance(v, list):
+            return [_san(x) for x in v]
+        if isinstance(v, (dtm.datetime, dtm.date, dtm.time)):
+            return v.isoformat()
+        return v
+
+    def parse(text):
+        try:
+            return _san(tl.loads(_sarg(text, "parse")))
+        except tl.TOMLDecodeError as e:
+            raise EndError("parse：TOML 格式错误（%s）" % e)
+
+    def load(path):
+        try:
+            with open(_sarg(path, "load"), "rb") as f:
+                return _san(tl.load(f))
+        except OSError as e:
+            raise EndError("load：%s" % e)
+        except tl.TOMLDecodeError as e:
+            raise EndError("load：TOML 格式错误（%s）" % e)
+
+    return _mod({
+        "parse": (parse, [("text", "str")]),
+        "load": (load, [("path", "str")]),
+    })
+
+
+def _load_chart_module():
+    def bar(values, labels=None, width=40, char="█"):
+        vals = _nums(values, "bar", nonempty=True)
+        width = _iarg(width, "bar")
+        if width <= 0:
+            raise EndError("bar 的宽度必须大于 0")
+        mx = max(abs(v) for v in vals) or 1
+        if labels is not None:
+            labels = _larg(labels, "bar")
+            if len(labels) != len(vals):
+                raise EndError("bar：标签数量与数据数量不一致")
+            lw = max(len(str(x)) for x in labels)
+        else:
+            lw = 0
+        lines = []
+        for i, v in enumerate(vals):
+            filled = int(round(abs(v) / mx * width))
+            lab = ("%*s " % (lw, labels[i])) if labels is not None else ""
+            lines.append("%s|%s %s" % (lab, _sarg(char, "bar") * filled, fmt(v)))
+        return "\n".join(lines)
+
+    def sparkline(values):
+        vals = _nums(values, "sparkline", nonempty=True)
+        blocks = "▁▂▃▄▅▆▇█"
+        lo, hi = min(vals), max(vals)
+        if hi == lo:
+            return blocks[0] * len(vals)
+        return "".join(blocks[int((v - lo) / (hi - lo) * (len(blocks) - 1))] for v in vals)
+
+    return _mod({
+        "bar": (bar, [("values", "list"), ("labels", "list?"), ("width", "int?"), ("char", "str?")]),
+        "sparkline": (sparkline, [("values", "list")]),
+    })
+
+
+def _disp_width(s):
+    import unicodedata as ud
+    return sum(2 if ud.east_asian_width(ch) in "FW" else 1 for ch in s)
+
+
+def _pad_cell(s, width, align):
+    gap = width - _disp_width(s)
+    if gap <= 0:
+        return s
+    if align == "right":
+        return " " * gap + s
+    if align == "center":
+        left = gap // 2
+        return " " * left + s + " " * (gap - left)
+    return s + " " * gap
+
+
+def _load_table_module():
+    def make(headers, rows, align=None):
+        headers = [_sarg(h, "make") for h in _larg(headers, "make")]
+        rows = _larg(rows, "make")
+        if align is None:
+            aligns = ["left"] * len(headers)
+        else:
+            aligns = _larg(align, "make")
+            if len(aligns) != len(headers):
+                raise EndError("make：对齐方式数量与列数不一致")
+        cells = [[fmt(v) for v in (_larg(row, "make") if isinstance(row, list) else [])] for row in rows]
+        for row in cells:
+            if len(row) != len(headers):
+                raise EndError("make：每行的列数需要与表头一致")
+        ncol = len(headers)
+        widths = [_disp_width(headers[i]) for i in range(ncol)]
+        for row in cells:
+            for i in range(ncol):
+                widths[i] = max(widths[i], _disp_width(row[i]))
+
+        def sep():
+            return "+" + "+".join("-" * (w + 2) for w in widths) + "+"
+
+        def line(vals):
+            parts = []
+            for i in range(ncol):
+                parts.append(" " + _pad_cell(vals[i], widths[i], aligns[i]) + " ")
+            return "|" + "|".join(parts) + "|"
+
+        out = [sep(), line(headers), sep()]
+        for row in cells:
+            out.append(line(row))
+        out.append(sep())
+        return "\n".join(out)
+
+    return _mod({"make": (make, [("headers", "list"), ("rows", "list"), ("align", "list?")])})
+
+
+def _load_progress_module():
+    def bar(frac, width=30, fill="█", empty="░"):
+        frac = _narg(frac, "bar")
+        width = _iarg(width, "bar")
+        if width <= 0:
+            raise EndError("bar 的宽度必须大于 0")
+        frac = min(max(frac, 0), 1)
+        filled = int(round(frac * width))
+        return "[%s%s] %d%%" % (_sarg(fill, "bar") * filled,
+                                _sarg(empty, "bar") * (width - filled),
+                                int(frac * 100))
+
+    return _mod({"bar": (bar, [("frac", "num"), ("width", "int?"), ("fill", "str?"), ("empty", "str?")])})
+
+
+def _load_dice_module():
+    import random as rnd
+    import re as r
+
+    def roll(spec="1d6"):
+        m = r.fullmatch(r"(\d+)d(\d+)([+-]\d+)?", _sarg(spec, "roll").lower().replace(" ", ""))
+        if not m:
+            raise EndError("roll：骰子格式应为 XdY[±Z]，如 2d6+1")
+        count, sides, mod = int(m.group(1)), int(m.group(2)), int(m.group(3) or 0)
+        if count < 1 or count > 1000 or sides < 2:
+            raise EndError("roll：骰子数量应在 1~1000，面数至少为 2")
+        rolls = [rnd.randint(1, sides) for _ in range(count)]
+        return sum(rolls) + mod
+
+    def d(n):
+        n = _iarg(n, "d")
+        if n < 1:
+            raise EndError("d 至少要 1 面")
+        return rnd.randint(1, n)
+
+    return _mod({
+        "roll": (roll, [("spec", "str?")]),
+        "d": (d, [("n", "int")]),
+        "coin": (lambda: rnd.choice(["正面", "反面"]), []),
+    })
+
+
+def _load_cards_module():
+    import random as rnd
+
+    def deck(jokers=False):
+        ranks = ["A", "2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K"]
+        suits = ["♠", "♥", "♦", "♣"]
+        cards = [r + s for s in suits for r in ranks]
+        if truthy(jokers):
+            cards += ["小王", "大王"]
+        rnd.shuffle(cards)
+        return cards
+
+    def deal(d, n):
+        d = _larg(d, "deal")
+        n = _iarg(n, "deal")
+        if n < 0 or n > len(d):
+            raise EndError("deal：数量超出牌数")
+        return [d[:n], d[n:]]
+
+    return _mod({
+        "deck": (deck, [("jokers", "bool?")]),
+        "deal": (deal, [("d", "list"), ("n", "int")]),
+    })
+
+
+def _load_bit_module():
+    return _mod({
+        "band": (lambda a, b: _iarg(a, "band") & _iarg(b, "band"), [("a", "int"), ("b", "int")]),
+        "bor": (lambda a, b: _iarg(a, "bor") | _iarg(b, "bor"), [("a", "int"), ("b", "int")]),
+        "bxor": (lambda a, b: _iarg(a, "bxor") ^ _iarg(b, "bxor"), [("a", "int"), ("b", "int")]),
+        "bnot": (lambda a: ~_iarg(a, "bnot"), [("a", "int")]),
+        "shl": (lambda a, n: _iarg(a, "shl") << _iarg(n, "shl"), [("a", "int"), ("n", "int")]),
+        "shr": (lambda a, n: _iarg(a, "shr") >> _iarg(n, "shr"), [("a", "int"), ("n", "int")]),
+        "popcount": (lambda a: bin(_iarg(a, "popcount")).count("1"), [("a", "int")]),
+        "bit_length": (lambda a: _iarg(a, "bit_length").bit_length(), [("a", "int")]),
+    })
+
+
+def _load_matrix_module():
+    import math as m
+
+    def _mat(v, fname):
+        v = _larg(v, fname)
+        cols = None
+        for row in v:
+            row = _larg(row, fname)
+            if cols is None:
+                cols = len(row)
+            elif len(row) != cols:
+                raise EndError("函数 %s：矩阵每行的列数需要一致" % fname)
+            for x in row:
+                _narg(x, fname)
+        if cols == 0:
+            raise EndError("函数 %s：矩阵不能为空" % fname)
+        return v
+
+    def add(a, b):
+        a, b = _mat(a, "add"), _mat(b, "add")
+        if len(a) != len(b) or len(a[0]) != len(b[0]):
+            raise EndError("add：两个矩阵的尺寸需要一致")
+        return [[x + y for x, y in zip(ra, rb)] for ra, rb in zip(a, b)]
+
+    def sub(a, b):
+        a, b = _mat(a, "sub"), _mat(b, "sub")
+        if len(a) != len(b) or len(a[0]) != len(b[0]):
+            raise EndError("sub：两个矩阵的尺寸需要一致")
+        return [[x - y for x, y in zip(ra, rb)] for ra, rb in zip(a, b)]
+
+    def scale(a, k):
+        k = _narg(k, "scale")
+        return [[x * k for x in row] for row in _mat(a, "scale")]
+
+    def mul(a, b):
+        a, b = _mat(a, "mul"), _mat(b, "mul")
+        if len(a[0]) != len(b):
+            raise EndError("mul：左矩阵的列数需要等于右矩阵的行数")
+        return [[sum(x * y for x, y in zip(ra, cb)) for cb in zip(*b)] for ra in a]
+
+    def transpose(a):
+        return [list(col) for col in zip(*_mat(a, "transpose"))]
+
+    def identity(n):
+        n = _iarg(n, "identity")
+        if n <= 0:
+            raise EndError("identity 的尺寸必须是正整数")
+        return [[1 if i == j else 0 for j in range(n)] for i in range(n)]
+
+    def det(a):
+        a = _mat(a, "det")
+        if len(a) != len(a[0]):
+            raise EndError("det：只支持方阵")
+        if len(a) == 2:
+            return a[0][0] * a[1][1] - a[0][1] * a[1][0]
+        if len(a) == 3:
+            return (a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1])
+                    - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0])
+                    + a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0]))
+        raise EndError("det：只支持 2x2 与 3x3 矩阵")
+
+    return _mod({
+        "add": (add, [("a", "list"), ("b", "list")]),
+        "sub": (sub, [("a", "list"), ("b", "list")]),
+        "scale": (scale, [("a", "list"), ("k", "num")]),
+        "mul": (mul, [("a", "list"), ("b", "list")]),
+        "transpose": (transpose, [("a", "list")]),
+        "identity": (identity, [("n", "int")]),
+        "det": (det, [("a", "list")]),
+    })
+
+
+def _load_vector_module():
+    import math as m
+
+    def _vec(v, fname):
+        v = _larg(v, fname)
+        if len(v) not in (2, 3):
+            raise EndError("函数 %s：向量长度只能是 2 或 3" % fname)
+        return [_narg(x, fname) for x in v]
+
+    def _same(a, b, fname):
+        a, b = _vec(a, fname), _vec(b, fname)
+        if len(a) != len(b):
+            raise EndError("函数 %s：两个向量的维度需要一致" % fname)
+        return a, b
+
+    def add(a, b):
+        a, b = _same(a, b, "add")
+        return [x + y for x, y in zip(a, b)]
+
+    def sub(a, b):
+        a, b = _same(a, b, "sub")
+        return [x - y for x, y in zip(a, b)]
+
+    def scale(v, k):
+        k = _narg(k, "scale")
+        return [x * k for x in _vec(v, "scale")]
+
+    def dot(a, b):
+        a, b = _same(a, b, "dot")
+        return sum(x * y for x, y in zip(a, b))
+
+    def cross(a, b):
+        a, b = _vec(a, "cross"), _vec(b, "cross")
+        if len(a) != 3 or len(b) != 3:
+            raise EndError("cross：只支持三维向量")
+        return [a[1] * b[2] - a[2] * b[1],
+                a[2] * b[0] - a[0] * b[2],
+                a[0] * b[1] - a[1] * b[0]]
+
+    def length(v):
+        v = _vec(v, "length")
+        return m.sqrt(sum(x * x for x in v))
+
+    def normalize(v):
+        v = _vec(v, "normalize")
+        n = m.sqrt(sum(x * x for x in v))
+        if n == 0:
+            raise EndError("normalize：零向量无法归一化")
+        return [x / n for x in v]
+
+    def angle(a, b):
+        a, b = _same(a, b, "angle")
+        na = m.sqrt(sum(x * x for x in a))
+        nb = m.sqrt(sum(x * x for x in b))
+        if na == 0 or nb == 0:
+            raise EndError("angle：零向量没有方向")
+        cosv = sum(x * y for x, y in zip(a, b)) / (na * nb)
+        return m.degrees(m.acos(min(max(cosv, -1), 1)))
+
+    return _mod({
+        "add": (add, [("a", "list"), ("b", "list")]),
+        "sub": (sub, [("a", "list"), ("b", "list")]),
+        "scale": (scale, [("v", "list"), ("k", "num")]),
+        "dot": (dot, [("a", "list"), ("b", "list")]),
+        "cross": (cross, [("a", "list"), ("b", "list")]),
+        "length": (length, [("v", "list")]),
+        "normalize": (normalize, [("v", "list")]),
+        "angle": (angle, [("a", "list"), ("b", "list")]),
+    })
+
+
+def _load_shapes_module():
+    import math as m
+
+    def _positive(v, fname):
+        v = _narg(v, fname)
+        if v <= 0:
+            raise EndError("函数 %s 的参数必须是正数" % fname)
+        return v
+
+    def heron(a, b, c):
+        a, b, c = (_positive(x, "heron") for x in (a, b, c))
+        s = (a + b + c) / 2
+        area2 = s * (s - a) * (s - b) * (s - c)
+        if area2 <= 0:
+            raise EndError("heron：这三条边构不成三角形")
+        return m.sqrt(area2)
+
+    return _mod({
+        "circle_area": (lambda r: m.pi * _positive(r, "circle_area") ** 2, [("r", "num")]),
+        "circle_circumference": (lambda r: 2 * m.pi * _positive(r, "circle_circumference"), [("r", "num")]),
+        "rect_area": (lambda w, h: _positive(w, "rect_area") * _positive(h, "rect_area"),
+                      [("w", "num"), ("h", "num")]),
+        "triangle_area": (lambda b, h: _positive(b, "triangle_area") * _positive(h, "triangle_area") / 2,
+                          [("b", "num"), ("h", "num")]),
+        "heron": (heron, [("a", "num"), ("b", "num"), ("c", "num")]),
+        "sphere_volume": (lambda r: 4 / 3 * m.pi * _positive(r, "sphere_volume") ** 3, [("r", "num")]),
+    })
+
+
+def _load_primes_module():
+    import math as m
+
+    def is_prime(n):
+        n = _iarg(n, "is_prime")
+        if n < 2:
+            return False
+        if n < 4:
+            return True
+        if n % 2 == 0:
+            return False
+        for i in range(3, int(m.isqrt(n)) + 1, 2):
+            if n % i == 0:
+                return False
+        return True
+
+    def factorize(n):
+        n = _iarg(n, "factorize")
+        if n <= 0:
+            raise EndError("factorize 需要正整数")
+        out = []
+        d = 2
+        while d * d <= n:
+            while n % d == 0:
+                out.append(d)
+                n //= d
+            d += 1 if d == 2 else 2
+        if n > 1:
+            out.append(n)
+        return out
+
+    def primes_below(n):
+        n = _iarg(n, "primes_below")
+        if n < 0:
+            raise EndError("primes_below 不接受负数")
+        sieve = [True] * max(n, 2)
+        sieve[0] = sieve[1] = False
+        for i in range(2, int(m.isqrt(n)) + 1):
+            if sieve[i]:
+                sieve[i * i::i] = [False] * len(sieve[i * i::i])
+        return [i for i, ok in enumerate(sieve) if ok]
+
+    def nth_prime(i):
+        i = _iarg(i, "nth_prime")
+        if i < 1:
+            raise EndError("nth_prime 从 1 开始计数")
+        found = 0
+        n = 1
+        while True:
+            n += 1
+            if is_prime(n):
+                found += 1
+                if found == i:
+                    return n
+
+    return _mod({
+        "is_prime": (is_prime, [("n", "int")]),
+        "factorize": (factorize, [("n", "int")]),
+        "primes_below": (primes_below, [("n", "int")]),
+        "nth_prime": (nth_prime, [("i", "int")]),
+    })
+
+
+def _load_fuzzy_module():
+    def levenshtein(a, b):
+        a, b = _sarg(a, "levenshtein"), _sarg(b, "levenshtein")
+        if len(a) < len(b):
+            a, b = b, a
+        prev = list(range(len(b) + 1))
+        for i, ca in enumerate(a):
+            cur = [i + 1]
+            for j, cbv in enumerate(b):
+                cur.append(min(prev[j + 1] + 1, cur[j] + 1,
+                               prev[j] + (ca != cbv)))
+            prev = cur
+        return prev[-1]
+
+    def similarity(a, b):
+        a, b = _sarg(a, "similarity"), _sarg(b, "similarity")
+        mx = max(len(a), len(b))
+        if mx == 0:
+            return 1.0
+        return 1 - levenshtein(a, b) / mx
+
+    def soundex(s):
+        s = _sarg(s, "soundex").upper()
+        codes = "01230120022455012623010202"
+        first = ""
+        digits = []
+        for ch in s:
+            if not ch.isalpha():
+                continue
+            if not first:
+                first = ch
+                continue
+            c = codes[ord(ch) - 65]
+            if c != "0" and (not digits or digits[-1] != c):
+                digits.append(c)
+        return (first + "".join(digits) + "000")[:4]
+
+    return _mod({
+        "levenshtein": (levenshtein, [("a", "str"), ("b", "str")]),
+        "similarity": (similarity, [("a", "str"), ("b", "str")]),
+        "soundex": (soundex, [("s", "str")]),
+    })
+
+
+def _load_physics_module():
+    import math as m
+    C = 299792458.0
+    return _mod({
+        "kinetic": (lambda mass, v: 0.5 * _narg(mass, "kinetic") * _narg(v, "kinetic") ** 2,
+                    [("mass", "num"), ("v", "num")]),
+        "potential": (lambda mass, h, g=9.8: _narg(mass, "potential") * _narg(g, "potential") * _narg(h, "potential"),
+                      [("mass", "num"), ("h", "num"), ("g", "num?")]),
+        "force": (lambda mass, a: _narg(mass, "force") * _narg(a, "force"),
+                  [("mass", "num"), ("a", "num")]),
+        "rest_energy": (lambda mass: _narg(mass, "rest_energy") * C ** 2, [("mass", "num")]),
+        "momentum": (lambda mass, v: _narg(mass, "momentum") * _narg(v, "momentum"),
+                     [("mass", "num"), ("v", "num")]),
+    }, {"c": C, "g": 9.80665, "h_planck": 6.62607015e-34,
+        "avogadro": 6.02214076e23, "electron_mass": 9.1093837015e-31})
+
+
+def _load_strcase_module():
+    import re as r
+
+    def words(s):
+        s = r.sub(r"([a-z0-9])([A-Z])", r"\1 \2", _sarg(s, "words"))
+        return [w.lower() for w in r.findall(r"[A-Za-z0-9]+", s)]
+
+    def snake(s):
+        return "_".join(words(s))
+
+    def kebab(s):
+        return "-".join(words(s))
+
+    def camel(s):
+        ws = words(s)
+        if not ws:
+            return ""
+        return ws[0] + "".join(w.capitalize() for w in ws[1:])
+
+    def pascal(s):
+        return "".join(w.capitalize() for w in words(s))
+
+    return _mod({
+        "words": (lambda s: words(s), [("s", "str")]),
+        "snake": (snake, [("s", "str")]),
+        "kebab": (kebab, [("s", "str")]),
+        "camel": (camel, [("s", "str")]),
+        "pascal": (pascal, [("s", "str")]),
+    })
+
+
+def _load_maps_module():
+    def merge(*ms):
+        out = {}
+        for m in ms:
+            if not isinstance(m, dict):
+                raise EndError("merge 的每个参数都需要是 map")
+            out.update(m)
+        return out
+
+    def pick(m, keys):
+        if not isinstance(m, dict):
+            raise EndError("pick 需要 map，但收到 %s" % type_name(m))
+        return {k: m[k] for k in _larg(keys, "pick") if k in m}
+
+    def omit(m, keys):
+        if not isinstance(m, dict):
+            raise EndError("omit 需要 map，但收到 %s" % type_name(m))
+        keys = _larg(keys, "omit")
+        return {k: v for k, v in m.items() if k not in keys}
+
+    def invert(m):
+        if not isinstance(m, dict):
+            raise EndError("invert 需要 map，但收到 %s" % type_name(m))
+        return {v: k for k, v in m.items()}
+
+    def get(m, k, default=None):
+        if not isinstance(m, dict):
+            raise EndError("get 需要 map，但收到 %s" % type_name(m))
+        return m.get(k, default)
+
+    def set_default(m, k, v):
+        if not isinstance(m, dict):
+            raise EndError("set_default 需要 map，但收到 %s" % type_name(m))
+        return m.setdefault(k, v)
+
+    def from_pairs(pairs):
+        out = {}
+        for p in _larg(pairs, "from_pairs"):
+            p = _larg(p, "from_pairs")
+            if len(p) != 2:
+                raise EndError("from_pairs：每一对都应是 [键, 值]")
+            out[p[0]] = p[1]
+        return out
+
+    return _mod({
+        "merge": (merge, None),
+        "pick": (pick, [("m", "map"), ("keys", "list")]),
+        "omit": (omit, [("m", "map"), ("keys", "list")]),
+        "invert": (invert, [("m", "map")]),
+        "get": (get, [("m", "map"), ("k", "any"), ("default", "any?")]),
+        "set_default": (set_default, [("m", "map"), ("k", "any"), ("v", "any")]),
+        "from_pairs": (from_pairs, [("pairs", "list")]),
+    })
+
+
+def _load_textstat_module():
+    import re as r
+
+    def _wordlist(s):
+        s = _sarg(s, "words")
+        en = r.findall(r"[A-Za-z0-9']+", s)
+        cn = r.findall(r"[\u4e00-\u9fff]", s)
+        return en + cn
+
+    def words(s):
+        return len(_wordlist(s))
+
+    def sentences(s):
+        parts = r.split(r"[.!?。！？]+", _sarg(s, "sentences"))
+        return sum(1 for p in parts if p.strip())
+
+    def chars(s):
+        return len(r.sub(r"\s+", "", _sarg(s, "chars")))
+
+    def reading_time(s, wpm=200):
+        wpm = _iarg(wpm, "reading_time")
+        if wpm <= 0:
+            raise EndError("reading_time 的阅读速度需要是正数")
+        return len(_wordlist(s)) / wpm
+
+    def top_words(s, n=5):
+        cnt = {}
+        for w in (w.lower() for w in _wordlist(s)):
+            cnt[w] = cnt.get(w, 0) + 1
+        items = sorted(cnt.items(), key=lambda kv: kv[1], reverse=True)
+        return [[k, v] for k, v in items[:_iarg(n, "top_words")]]
+
+    return _mod({
+        "words": (words, [("s", "str")]),
+        "sentences": (sentences, [("s", "str")]),
+        "chars": (chars, [("s", "str")]),
+        "reading_time": (reading_time, [("s", "str"), ("wpm", "int?")]),
+        "top_words": (top_words, [("s", "str"), ("n", "int?")]),
+    })
+
+
+def _load_password_module():
+    import secrets as sc
+    import string as pystr
+    import random as rndmod
+
+    def generate(length=16, upper=True, lower=True, digits=True, symbols=True):
+        length = _iarg(length, "generate")
+        if length < 4:
+            raise EndError("generate：密码长度至少为 4")
+        pools = []
+        if truthy(upper):
+            pools.append(pystr.ascii_uppercase)
+        if truthy(lower):
+            pools.append(pystr.ascii_lowercase)
+        if truthy(digits):
+            pools.append(pystr.digits)
+        if truthy(symbols):
+            pools.append("!@#$%^&*_-+=")
+        if not pools:
+            raise EndError("generate：至少启用一种字符集")
+        all_chars = "".join(pools)
+        pw = [sc.choice(p) for p in pools]
+        pw += [sc.choice(all_chars) for _ in range(length - len(pw))]
+        rndmod.SystemRandom().shuffle(pw)
+        return "".join(pw)
+
+    def strength(s):
+        s = _sarg(s, "strength")
+        score = 0
+        if len(s) >= 8:
+            score += 1
+        if len(s) >= 12:
+            score += 1
+        classes = sum(bool(c) for c in (
+            any(ch.islower() for ch in s),
+            any(ch.isupper() for ch in s),
+            any(ch.isdigit() for ch in s),
+            any(not ch.isalnum() for ch in s),
+        ))
+        score += classes
+        labels = ["很弱", "弱", "中", "强", "很强"]
+        return {"score": min(score, 5), "label": labels[min(score, 4)]}
+
+    return _mod({
+        "generate": (generate, [("length", "int?"), ("upper", "bool?"), ("lower", "bool?"),
+                                ("digits", "bool?"), ("symbols", "bool?")]),
+        "strength": (strength, [("s", "str")]),
+    })
+
+
+def _load_shortid_module():
+    import time as t
+    import secrets as sc
+    import string as pystr
+    _ALPHA = pystr.ascii_letters + pystr.digits + "_-"
+
+    def new(length=8):
+        length = _iarg(length, "new")
+        if length < 1:
+            raise EndError("new：长度至少为 1")
+        return "".join(sc.choice(_ALPHA) for _ in range(length))
+
+    def time_id():
+        return str(int(t.time() * 1000))
+
+    return _mod({
+        "new": (new, [("length", "int?")]),
+        "time_id": (time_id, []),
+    })
+
+
+for _modname, _loader in (
+    ("re", _load_re_module), ("datetime", _load_datetime_module),
+    ("collections", _load_collections_module), ("itertools", _load_itertools_module),
+    ("secrets", _load_secrets_module), ("hashlib", _load_hashlib_module),
+    ("base64", _load_base64_module), ("hex", _load_hex_module),
+    ("uuid", _load_uuid_module), ("zlib", _load_zlib_module),
+    ("csv", _load_csv_module), ("textwrap", _load_textwrap_module),
+    ("difflib", _load_difflib_module), ("unicodedata", _load_unicodedata_module),
+    ("calendar", _load_calendar_module), ("path", _load_path_module),
+    ("shutil", _load_shutil_module), ("tempfile", _load_tempfile_module),
+    ("glob", _load_glob_module), ("fnmatch", _load_fnmatch_module),
+    ("heapq", _load_heapq_module), ("bisect", _load_bisect_module),
+    ("copy", _load_copy_module), ("sys", _load_sys_module),
+    ("platform", _load_platform_module), ("socket", _load_socket_module),
+    ("url", _load_url_module), ("xml", _load_xml_module),
+    ("html", _load_html_module), ("ipaddress", _load_ipaddress_module),
+    ("sqlite", _load_sqlite_module), ("zipfile", _load_zipfile_module),
+    ("process", _load_process_module), ("log", _load_log_module),
+    ("colorsys", _load_colorsys_module), ("webbrowser", _load_webbrowser_module),
+    ("units", _load_units_module), ("roman", _load_roman_module),
+    ("slug", _load_slug_module), ("humanize", _load_humanize_module),
+    ("chinese", _load_chinese_module), ("validate", _load_validate_module),
+    ("lorem", _load_lorem_module), ("fake", _load_fake_module),
+    ("markdown", _load_markdown_module), ("cipher", _load_cipher_module),
+    ("morse", _load_morse_module), ("config", _load_config_module),
+    ("dotenv", _load_dotenv_module), ("toml", _load_toml_module),
+    ("chart", _load_chart_module), ("table", _load_table_module),
+    ("progress", _load_progress_module), ("dice", _load_dice_module),
+    ("cards", _load_cards_module), ("bit", _load_bit_module),
+    ("matrix", _load_matrix_module), ("vector", _load_vector_module),
+    ("shapes", _load_shapes_module), ("primes", _load_primes_module),
+    ("fuzzy", _load_fuzzy_module), ("physics", _load_physics_module),
+    ("strcase", _load_strcase_module), ("maps", _load_maps_module),
+    ("textstat", _load_textstat_module), ("password", _load_password_module),
+    ("shortid", _load_shortid_module),
+):
+    _register_native(_modname, _loader)
+
+
+
+
 # ---------- 原生模块：file（Import <file.end>） ----------
 
 class EndFile:
@@ -2696,6 +5117,11 @@ class Interpreter:
                 if m is None:
                     raise EndError("文件对象没有成员 %r（可用：read write append lines close）" % idx)
                 return m
+            if isinstance(obj, EndDB):
+                m = obj.methods.get(idx)
+                if m is None:
+                    raise EndError("数据库对象没有成员 %r（可用：exec query close）" % idx)
+                return m
             if isinstance(obj, list):
                 if not isinstance(idx, int) or isinstance(idx, bool):
                     raise EndError("列表下标必须是整数，但收到 %s" % type_name(idx))
@@ -2835,7 +5261,7 @@ def run_file(path):
 
 
 def repl():
-    print("End 语言 v0.9 交互式解释器（凡有开始，必有终结）")
+    print("End 语言 v0.10 交互式解释器（凡有开始，必有终结）")
     print("输入代码回车执行；代码块写完 end 结束；Ctrl+C / Ctrl+Z 退出。")
     interp = Interpreter()
     buf = []

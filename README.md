@@ -1,6 +1,6 @@
 # End 语言
 
-> 凡有开始，必有终结。End 是一门所有代码块都用 `end` 收尾的脚本语言（当前版本 v0.9）。
+> 凡有开始，必有终结。End 是一门所有代码块都用 `end` 收尾的脚本语言（当前版本 v0.10）。
 
 ## 快速开始
 
@@ -57,7 +57,7 @@ print(opencv.mode)
 
 ```text
 end.py              解释器（词法 + 语法 + 执行 + 内置原生模块，单文件）
-SPEC.md             语言规范 v0.9（语法 EBNF、类型、内置函数、原生模块、标准库、留白清单）
+SPEC.md             语言规范 v0.10（语法 EBNF、类型、内置函数、原生模块、标准库、留白清单）
 example.end         用户语法草案（可运行）
 XXX.end             被导入的 End 模块示例
 examples/
@@ -74,6 +74,7 @@ examples/
   v07_features.end  v0.7：switch/match / struct / **kwargs / input_from 总览
   lambda_attr_demo.end v0.8：lambda 匿名函数与 [[属性]] 声明标注
   stdlib_demo.end   v0.9：8 个标准库模块与新增内置函数总览
+  stdlib2_demo.end  v0.10：67 个新标准库模块全部 assert 校验
 ```
 
 ## 标准库
@@ -94,6 +95,23 @@ assert(1 == 1, "没问题")
 
 模块名大小写均可（`math.end` / `Math.end`），成员用 `math.sqrt(9)` 或 `math["sqrt"](9)` 访问。
 完整 API 见 [SPEC.md](SPEC.md) 第 14 节；运行 `python end.py examples/stdlib_demo.end` 看全部演示。
+
+### 标准库第二批（v0.10，67 个模块）
+
+```text
+re  datetime  collections  itertools  secrets  hashlib  base64  hex  uuid  zlib
+csv  textwrap  difflib  unicodedata  calendar  path  shutil  tempfile  glob  fnmatch
+heapq  bisect  copy  sys  platform  socket  url  xml  html  ipaddress
+sqlite  zipfile  process  log  colorsys  webbrowser  units  roman  slug  humanize
+chinese  validate  lorem  fake  markdown  cipher  morse  config  dotenv  toml
+chart  table  progress  dice  cards  bit  matrix  vector  shapes  primes
+fuzzy  physics  strcase  maps  textstat  password  shortid
+```
+
+亮点：`sqlite` 参数化查询（`db.query(sql, 参数)`）、`markdown.to_html`、
+`chinese.money`（金额大写）、`process.run`、`url.open_text`、`re` 正则、
+ASCII 图表（`chart` / `table` / `progress`）。完整 API 见 SPEC.md 第 15 节；
+运行 `python end.py examples/stdlib2_demo.end` 验证全部 67 个模块。
 
 ## opencv 模块
 
